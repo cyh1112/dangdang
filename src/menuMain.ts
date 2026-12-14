@@ -565,9 +565,6 @@ const swAquariumEnabledEl = document.getElementById('sw-aquarium-enabled') as HT
 let aquariumEnabled = true;
 const treatCardTitleEl = document.getElementById('treat-card-title') as HTMLSpanElement | null;
 const treatLabelLobsterEl = document.getElementById('treat-label-lobster') as HTMLSpanElement | null;
-const treatMetaChickenEl = document.getElementById('treat-meta-chicken') as HTMLSpanElement | null;
-const treatMetaSalmonEl = document.getElementById('treat-meta-salmon') as HTMLSpanElement | null;
-const treatMetaLobsterEl = document.getElementById('treat-meta-lobster') as HTMLSpanElement | null;
 const btnFeedTreatEl = document.getElementById('btn-feed-treat') as HTMLButtonElement | null;
 const btnFeedTreatLabelEl = document.getElementById('btn-feed-treat-label') as HTMLSpanElement | null;
 const wardrobeCurrentCharEl = document.getElementById('wardrobe-current-char') as HTMLDivElement | null;
@@ -1043,13 +1040,7 @@ function simulateFishingCommandPreview(cmd: FishingMenuCommand): void {
       break;
     case 'feed-treat':
       if (isNonCatBreedId(settings.catBreed)) break;
-      if (fishingState.treatBag[cmd.flavor] >= 1) {
-        fishingState.treatBag[cmd.flavor] -= 1;
-        settings.treatFedCount = (settings.treatFedCount ?? 0) + 1;
-      } else if (fishingState.ingredients[cmd.flavor] >= 1) {
-        fishingState.ingredients[cmd.flavor] -= 1;
-        settings.treatFedCount = (settings.treatFedCount ?? 0) + 1;
-      }
+      settings.treatFedCount = (settings.treatFedCount ?? 0) + 1;
       break;
     case 'toggle-crown':
       if (fishingState.crownUnlocked) {
@@ -1354,44 +1345,20 @@ function syncFishingUI(): void {
     dexPillDiamondCrownEl.classList.toggle('is-unlocked', hasDiamond);
   }
 
-  // 3-Flavor ready-to-feed cat treat stock (caught fish auto-converts directly)
-  const chickenStock = fishingState.treatBag.chicken + fishingState.ingredients.chicken;
-  const salmonStock = fishingState.treatBag.salmon + fishingState.ingredients.salmon;
-  const lobsterStock = fishingState.treatBag.lobster + fishingState.ingredients.lobster;
-  if (treatMetaChickenEl) {
-    treatMetaChickenEl.textContent = `×${chickenStock}`;
-  }
-  if (treatMetaSalmonEl) {
-    treatMetaSalmonEl.textContent = `×${salmonStock}`;
-  }
-  if (treatMetaLobsterEl) {
-    treatMetaLobsterEl.textContent = `×${lobsterStock}`;
-  }
-
-  // Feed action button (strictly disabled for non-cat characters such as Naiwa & DaFeiYu!)
   const isNonCat = isNonCatBreedId(settings.catBreed);
-  const selectedStock = fishingState.treatBag[activeFlavor] + fishingState.ingredients[activeFlavor];
-  const canFeed = !isNonCat && selectedStock >= 1;
   if (btnFeedTreatEl) {
-    btnFeedTreatEl.disabled = !canFeed;
-    btnFeedTreatEl.classList.toggle('is-empty', !canFeed);
+    btnFeedTreatEl.disabled = isNonCat;
   }
   if (btnFeedTreatLabelEl) {
-    btnFeedTreatLabelEl.textContent = isNonCat
-      ? t('menu.treat_feed_cats_only')
-      : canFeed
-        ? t('menu.treat_feed_action')
-        : t('menu.treat_feed_empty');
+    btnFeedTreatLabelEl.textContent = t(isNonCat ? 'menu.treat_feed_cats_only' : 'menu.treat_feed_action');
   }
 
-  // Scheme D Hero Tile 2: Feed Treat + Collapsible Flavor Summary Pill
   const activeFlavorName = t(`menu.treat_flavor_${activeFlavor}`);
   const treatSubText = isNonCat
     ? t('menu.treat_feed_cats_only')
-    : `${activeFlavorName} ×${selectedStock}`;
+    : `${activeFlavorName} · ${t('menu.treat_unlimited')}`;
   if (tileModeTreatEl) {
     tileModeTreatEl.classList.toggle('is-disabled', isNonCat);
-    tileModeTreatEl.classList.toggle('is-empty', !isNonCat && selectedStock <= 0);
   }
   if (btnTileTreatEl) {
     btnTileTreatEl.disabled = isNonCat;
@@ -2617,18 +2584,7 @@ async function bootstrap(): Promise<void> {
         case 'feed-treat': {
           if (isNonCatBreedId(settings.catBreed)) break;
           const flavor = normalizeTreatFlavor(settings.treatFlavor);
-          if (fishingState.treatBag[flavor] >= 1 || fishingState.ingredients[flavor] >= 1) {
-            void sendFishingCommand({ action: 'feed-treat', flavor });
-          } else {
-            // If current flavor is empty, auto-expand the flavor drawer so user can switch or see stock
-            interactCollapsed.treat = false;
-            saveInteractCollapsed(interactCollapsed);
-            syncInteractCollapseUI();
-            if (fromQuickActions) {
-              switchTab('interact');
-              openFullSettings();
-            }
-          }
+          void sendFishingCommand({ action: 'feed-treat', flavor });
           break;
         }
         case 'toggle-wear-crown':

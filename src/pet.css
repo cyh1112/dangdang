@@ -19,6 +19,7 @@ html.win7-ulw-mode .unlock-pet-button,
 html.win7-ulw-mode .notification-toast,
 html.win7-ulw-mode .agent-bubble,
 html.win7-ulw-mode .santa-hat-bubble,
+html.win7-ulw-mode .cat-speech,
 html.win7-ulw-mode .companion-bubble,
 html.win7-ulw-mode .skill-bubble,
 html.win7-ulw-mode .skill-queue-pill,
@@ -28,7 +29,7 @@ html.win7-ulw-mode .kc-fish-topbar-inner,
 html.win7-ulw-mode .kc-cafe-topbar-inner,
 html.win7-ulw-mode .kc-crown-choice-inner,
 html.win7-ulw-mode .skill-dock-tray,
-html.win7-ulw-mode .kc-piano-topbar-inner,
+html.win7-ulw-mode .kc-piano-toolbar-row,
 html.win7-ulw-mode .kc-piano-rhythm-tip,
 html.win7-ulw-mode .kc-piano-rhythm-bar,
 html.win7-ulw-mode .kc-piano-free-deck,
@@ -2767,6 +2768,7 @@ html.win7-ulw-mode .companion-night-lamp {
 }
 
 /* Direct lane children flow strictly inside the unified stack — zero overlap guaranteed */
+.overhead-stack > .cat-speech,
 .overhead-stack > .agent-bubble-stack,
 .overhead-stack > .skill-bubble-lane,
 .overhead-stack > .companion-bubble,
@@ -2781,8 +2783,36 @@ html.win7-ulw-mode .companion-night-lamp {
   max-width: 100%;
 }
 
-/* Deterministic lane priority (bottom -> top in column-reverse):
-   L1 AI Companion -> L2 Skill Transient Reminders -> L2b Companion/Santa -> L3 System Update */
+/* Keep the cat's speech closest to its head, below the other messages. */
+.overhead-stack > .cat-speech {
+  order: 0;
+  padding: 5px 10px;
+  border-radius: 11px;
+  background: #fff2e7;
+  color: #5b3642;
+  box-shadow: 0 3px 10px rgba(34, 13, 22, 0.23);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: overheadChildIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cat-speech::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 5px);
+  top: 100%;
+  border: 5px solid transparent;
+  border-top-color: #fff2e7;
+}
+
+.cat-speech.hidden {
+  display: none;
+}
+
 .overhead-stack > .agent-bubble-stack {
   order: 1;
   width: 100%;
@@ -3102,13 +3132,13 @@ html.win7-ulw-mode .companion-night-lamp {
 
 .piano-top-bar {
   position: absolute;
-  bottom: calc(clamp(16px, 10%, 44px) + var(--piano-bottom-lift-y, 0px));
+  bottom: calc(clamp(5px, 3%, 14px) + var(--piano-bottom-lift-y, 0px));
   top: auto;
   left: 50%;
   transform: translateX(-50%) scale(var(--piano-controls-scale, 1));
   transform-origin: center bottom;
   z-index: 17;
-  width: clamp(320px, calc(100% - 10px), 416px);
+  width: clamp(220px, calc(100% - 10px), 416px);
   pointer-events: none;
   display: flex;
   flex-direction: column;
@@ -3128,7 +3158,7 @@ html.piano-mode-active:not(.piano-rhythm-active) .piano-top-bar.kc-piano-bar-aut
   pointer-events: none;
 }
 
-html.piano-mode-active:not(.piano-rhythm-active) .piano-top-bar.kc-piano-bar-autohide .kc-piano-topbar-inner,
+html.piano-mode-active:not(.piano-rhythm-active) .piano-top-bar.kc-piano-bar-autohide .kc-piano-toolbar-row,
 html.piano-mode-active:not(.piano-rhythm-active) .piano-top-bar.kc-piano-bar-autohide .kc-piano-rhythm-tip {
   pointer-events: none;
 }
@@ -3146,12 +3176,20 @@ html.piano-mode-active .companion-gift-chip {
 }
 
 .kc-piano-topbar-inner {
-  box-sizing: border-box;
-  pointer-events: auto;
-  display: inline-flex;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(100%, 286px);
+}
+
+.kc-piano-toolbar-row {
+  display: flex;
   align-items: center;
   gap: 4px;
-  max-width: 100%;
+  width: 100%;
+  min-height: 31px;
+  pointer-events: auto;
   padding: 4px 7px;
   border-radius: 999px;
   background: rgba(15, 16, 24, 0.88);
@@ -3161,6 +3199,15 @@ html.piano-mode-active .companion-gift-chip {
   -webkit-backdrop-filter: blur(12px);
   white-space: nowrap;
   overflow: visible;
+}
+
+.kc-piano-toolbar-row > button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.kc-piano-toolbar-row > .kc-piano-status-pill {
+  flex-grow: 2;
 }
 
 .kc-piano-pill-btn {
@@ -3204,13 +3251,6 @@ html.piano-mode-active .companion-gift-chip {
   background: rgba(56, 189, 248, 0.24);
   border-color: rgba(125, 211, 252, 0.65);
   color: #e0f2fe;
-}
-
-.kc-piano-rhythm-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
 }
 
 .kc-piano-rhythm-btn {
@@ -3300,7 +3340,7 @@ html.piano-mode-active .companion-gift-chip {
 .kc-piano-rhythm-tip {
   position: absolute;
   bottom: calc(100% + 9px);
-  right: -10px;
+  right: 7px;
   z-index: 20;
   display: inline-flex;
   align-items: center;
@@ -3424,8 +3464,6 @@ html.piano-mode-active .companion-gift-chip {
 .kc-piano-status-pill {
   position: relative;
   appearance: none;
-  flex: 1 1 68px;
-  min-width: 48px;
   overflow: hidden;
   border: 1px solid rgba(245, 206, 128, 0.36);
   background: rgba(255, 245, 224, 0.07);
@@ -3435,7 +3473,6 @@ html.piano-mode-active .companion-gift-chip {
   padding: 3px 10px;
   border-radius: 999px;
   cursor: pointer;
-  max-width: 185px;
 }
 
 .kc-piano-status-fill {

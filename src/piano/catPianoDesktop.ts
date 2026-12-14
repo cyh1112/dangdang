@@ -108,6 +108,7 @@ export interface DesktopPianoCallbacks {
   onRhythmSnapshot?(snap: PianoRhythmSnapshot | null): void;
   onEnterRhythmRequested?(): boolean;
   setRhythmKeyboardFocus?(enabled: boolean): void;
+  setTypingKeyboardMonitoring?(enabled: boolean): void;
   onStageKindSwitchRequested?(nextKind: '3d' | '2d'): void;
   onLayoutChange?(): void;
 }
@@ -408,6 +409,7 @@ export class DesktopPianoController {
   private fileInputEl: HTMLInputElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private unbindRhythmKeyboard: (() => void) | null = null;
+  private typingKeyboardBound = false;
 
   private stagePointerInside = false;
   private barHoverInside = false;
@@ -600,7 +602,7 @@ export class DesktopPianoController {
     const stageWidth = this.stageHostEl?.clientWidth ?? window.innerWidth;
     if (layoutWidth === 0 || stageWidth <= 10) return;
 
-    // Give the buttons room to lay out, then fit the whole row to the actual stage.
+    // Lay out the controls at full size, then fit both rows to the stage.
     const scale = Math.min(1, (stageWidth - 10) / layoutWidth);
     this.topBarEl.style.setProperty('--piano-controls-scale', String(scale));
   }
@@ -715,7 +717,7 @@ export class DesktopPianoController {
         const winBottom = pos.y + size.height;
         const hiddenBelowTaskbarLog = Math.max(0, (winBottom - workBottom) / scale);
         const stageH = Math.max(120, this.stageCanvas.getBoundingClientRect().height || size.height / scale);
-        const baseBottomLog = Math.max(16, Math.min(44, stageH * 0.10));
+        const baseBottomLog = Math.max(5, Math.min(14, stageH * 0.03));
         // Keep at least 12px breathing room above the taskbar; cap lift so it never touches the cat's face
         const desiredBottomLog = hiddenBelowTaskbarLog > 0 ? hiddenBelowTaskbarLog + 12 : baseBottomLog;
         const maxLift = Math.max(24, Math.min(118, Math.round(stageH * 0.28)));
@@ -818,6 +820,7 @@ export class DesktopPianoController {
 
     this.perf.synth.unlock();
     this.stage.start();
+    this.syncTypingKeyboard();
 
     if (this.perf.mode === 'rhythm') {
       this.enterRhythmOverlay();
@@ -947,6 +950,7 @@ export class DesktopPianoController {
   public stop(): void {
     if (!this.active) return;
     this.active = false;
+    this.syncTypingKeyboard();
     this.setMenuOpen(false);
     this.releaseAllFreeDeckKeys();
     this.leaveRhythmOverlay(false);
@@ -1148,6 +1152,34 @@ export class DesktopPianoController {
         this.perf.onComputerKeyUp(code);
       }
     }
+  }
+
+  public onTypingStrike(): void {
+    if (!this.typingKeyboardBound || this.callbacks.isPrivacyActive()) return;
+    this.perf.playTypingStep();
+  }
+
+  private readonly onFocusedTypingKeyDown = (event: KeyboardEvent): void => {
+    if (
+      this.callbacks.isPrivacyActive() ||
+      event.isComposing || event.defaultPrevented || event.repeat ||
+      event.metaKey || event.ctrlKey || event.altKey || event.key === 'Escape' ||
+      (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]'))
+    ) return;
+    this.perf.onComputerKeyDown(event.code, event.key);
+  };
+
+  private syncTypingKeyboard(): void {
+    const setMonitoring = this.callbacks.setTypingKeyboardMonitoring;
+    const enabled = this.active && this.perf.mode === 'seamless';
+    if (!setMonitoring || this.typingKeyboardBound === enabled) return;
+    this.typingKeyboardBound = enabled;
+    if (enabled) {
+      window.addEventListener('keydown', this.onFocusedTypingKeyDown);
+    } else {
+      window.removeEventListener('keydown', this.onFocusedTypingKeyDown);
+    }
+    setMonitoring(enabled);
   }
 
   private bindFocusedRhythmKeyboard(): void {
@@ -1513,6 +1545,7 @@ export class DesktopPianoController {
       this.modeBeforeRhythm = mode;
     }
     this.perf.setMode(mode);
+    this.syncTypingKeyboard();
     if (mode === 'rhythm') {
       if (this.active) this.enterRhythmOverlay();
     } else if (this.active) {
@@ -2386,9 +2419,13 @@ export class DesktopPianoController {
 
     const bar = document.createElement('div');
     bar.className = 'kc-piano-topbar-inner';
+    const playbackRow = document.createElement('div');
+    playbackRow.className = 'kc-piano-toolbar-row';
+    const modeRow = document.createElement('div');
+    modeRow.className = 'kc-piano-toolbar-row';
     bar.addEventListener('mousedown', (ev) => {
       ev.stopPropagation();
-      if (ev.button === 0 && ev.target === bar) {
+      if (ev.button === 0 && (ev.target === bar || ev.target === playbackRow || ev.target === modeRow)) {
         this.callbacks.onDragWindowRequested?.();
       }
     });
@@ -2497,9 +2534,6 @@ export class DesktopPianoController {
 
     // 5) Quick Rhythm Game Mode Toggle + First-Time Dismissible Guide Bubble
     const zh = isZh();
-    const rhythmWrap = document.createElement('div');
-    rhythmWrap.className = 'kc-piano-rhythm-wrap';
-
     const rhythmTip = document.createElement('div');
     rhythmTip.className = 'kc-piano-rhythm-tip hidden';
     rhythmTip.addEventListener('mousedown', (ev) => ev.stopPropagation());
@@ -2559,8 +2593,6 @@ export class DesktopPianoController {
     this.rhythmBtnEl = rhythmBtn;
     this.rhythmLabelEl = rhythmLabel;
 
-    rhythmWrap.append(rhythmTip, rhythmBtn);
-
     // 6) Exit Piano Button
     const exitBtn = document.createElement('button');
     exitBtn.type = 'button';
@@ -2572,7 +2604,9 @@ export class DesktopPianoController {
       this.callbacks.onExitRequested();
     });
 
-    bar.append(leadBtn, statusBtn, modeToggleBtn, playBtn, nextBtn, rhythmWrap, exitBtn);
+    playbackRow.append(leadBtn, playBtn, nextBtn, exitBtn);
+    modeRow.append(statusBtn, modeToggleBtn, rhythmBtn);
+    bar.append(playbackRow, modeRow, rhythmTip);
     this.topBarEl.appendChild(bar);
   }
 

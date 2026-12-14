@@ -2319,6 +2319,15 @@ export class ClassicalPianoPerformance {
   }
 
   /** Called whenever the user presses a physical computer keyboard key! */
+  public playTypingStep(): void {
+    if (this.mode !== 'seamless') return;
+    this.synth.unlock();
+    const gap = performance.now() - this.lastPlayerInputAt;
+    const velocity = gap < 180 ? 1.1 : gap < 420 ? 1.03 : 0.96;
+    this.advanceScoreStep('player', velocity);
+    this.emitSnapshot(true);
+  }
+
   public onComputerKeyDown(code: string, key: string): boolean {
     if (
       code.startsWith('Shift') ||
@@ -2333,8 +2342,12 @@ export class ClassicalPianoPerformance {
       return false;
     }
 
+    if (this.mode === 'seamless') {
+      this.playTypingStep();
+      return true;
+    }
+
     this.synth.unlock();
-    const now = performance.now();
 
     if (this.mode === 'listen' || this.mode === 'rhythm') {
       return false;
@@ -2353,14 +2366,6 @@ export class ClassicalPianoPerformance {
       const penta = [60, 62, 64, 67, 69, 72, 74, 76];
       const hash = (key.charCodeAt(0) || code.charCodeAt(0) || 0) % penta.length;
       this.triggerKey(penta[hash], { hand: 'R', vel: 0.76, source: 'player', autoHoldMs: 320 });
-      return true;
-    }
-
-    if (this.mode === 'seamless') {
-      const gap = now - this.lastPlayerInputAt;
-      const velBoost = gap < 180 ? 1.1 : gap < 420 ? 1.03 : 0.96;
-      this.advanceScoreStep('player', velBoost);
-      this.emitSnapshot(true);
       return true;
     }
 

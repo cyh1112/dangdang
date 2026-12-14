@@ -1854,7 +1854,9 @@ export class KuroCatEngine {
     this.scruffShakeYTimes = ry.times;
 
     if (rx.triggered || ry.triggered) {
+      const wasDizzy = now < this.dizzyUntil;
       this.triggerDizzyDemo(3800);
+      if (!wasDizzy) this.onDizzyFromShake?.();
       this.onInteractionSync?.({ kind: 'emotion', emotion: 'dizzy', source: 'desktop' });
     }
   }
@@ -2564,6 +2566,8 @@ export class KuroCatEngine {
   private lampShadeNod = 0;
   private lampShadeNodVel = 0;
   private nextHeartAt = 0;
+  private lastHeadRubAt = -10000;
+  private lastChinRubAt = -10000;
   private tailRecoil = 0;
   private tailGlanceUntil = -10000;
   private tailGlanceAmount = 0;
@@ -2639,6 +2643,8 @@ export class KuroCatEngine {
   private sleepTrimSent = false;
   public onDeepSleep: (() => void) | null = null;
   public onInteractionSync: ((ev: PetInteractionEvent) => void) | null = null;
+  public onPettingHeart: (() => void) | null = null;
+  public onDizzyFromShake: (() => void) | null = null;
 
   public setFpsCap(cap: number): void {
     this.fpsCap = cap === 30 ? 30 : cap === 60 ? 60 : 0;
@@ -4572,10 +4578,12 @@ export class KuroCatEngine {
           if (this.petStrokeCount >= REQUIRED_STROKES) {
             const zone = this.hitTestCatZoneLogical(px, py);
             if (zone === 'chin') {
+              this.lastChinRubAt = now;
               this.chinScratchEnergy = Math.min(1.4, this.chinScratchEnergy + dist * 0.018);
               this.nextHeartAt = Math.min(this.nextHeartAt, now + 180);
               this.onInteractionSync?.({ kind: 'pet', zone: 'chin' });
             } else {
+              this.lastHeadRubAt = now;
               this.petEnergy = Math.min(1, this.petEnergy + dist * 0.015);
               if (this.petEnergy > 0.55) {
                 this.hadHeartyPet = true;
@@ -4911,20 +4919,27 @@ export class KuroCatEngine {
     const chinTarget = chinActive ? 1 : chinAnticipateNow ? 0.56 : 0;
     this.chinAmount += (chinTarget - this.chinAmount) * (1 - Math.exp(-(chinActive ? 10 : 6.5) * dt));
     if (this.chinAmount < 0.004 && chinTarget === 0) this.chinAmount = 0;
-    if (chinActive && this.chinAmount > 0.42 && now >= this.nextHeartAt) {
+    const chinHeart = chinActive && this.chinAmount > 0.42;
+    const headHeart =
+      isCatMode && !this.privacyMode && !this.isCross && !scruffWanted && !boopActive && !dizzyActive &&
+      this.petEnergy > 0.40 && now - this.lastHeadRubAt < 420;
+    if ((chinHeart || headHeart) && now >= this.nextHeartAt) {
       this.nextHeartAt = now + 440 + Math.random() * 240;
       const headPt = this.spinePoint(0.24, 0);
       const side = Math.random() < 0.5 ? -1 : 1;
       this.fxParticles.push({
         kind: 'heart',
         x: headPt.x + side * (36 + Math.random() * 14),
-        y: headPt.y + 4 + Math.random() * 10,
+        y: headPt.y + (chinHeart ? 4 : -22) + Math.random() * 10,
         vx: side * 8,
         vy: -32 - Math.random() * 12,
         size: 12 + Math.random() * 3,
         createdAt: now,
         lifetime: 1450,
       });
+      if (headHeart || (chinHeart && now - this.lastChinRubAt < 420)) {
+        this.onPettingHeart?.();
+      }
     }
 
     // Tail poke recoil + learned protective tail-guard hover + suspicious side glance + synced "老吴~" angry yowl mouth envelope

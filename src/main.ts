@@ -99,8 +99,6 @@ import {
   ALL_FISHING_CATCH_IDS,
   FISHING_STORAGE_KEY,
   cloneFishingSnapshot,
-  consumeFishingTreatOnSnapshot,
-  hasFishingTreatStock,
   isModifierVk,
   loadFishingSnapshot,
   mergeFishingSnapshots,
@@ -235,6 +233,7 @@ interface GamepadPayload {
 
 interface KuroWindowDispatchBridge extends Window {
   __kuroDispatchInput?: (payload: InputEvent) => void;
+  __kuroDispatchPianoTyping?: () => void;
   __kuroDispatchCursor?: (payload: WindowCursorInfo) => void;
   __kuroDispatchGamepad?: (payload: GamepadPayload | null | undefined) => void;
 }
@@ -408,6 +407,8 @@ const overheadStackEl = document.getElementById('overhead-stack') as HTMLDivElem
 const agentBubbleEl = document.getElementById('agent-bubble') as HTMLDivElement | null;
 const skillBubbleLaneEl = document.getElementById('skill-bubble-lane') as HTMLDivElement | null;
 const companionBubbleEl = document.getElementById('companion-bubble') as HTMLDivElement | null;
+const catSpeechEl = document.getElementById('cat-speech') as HTMLDivElement;
+let catSpeechTimer: number | null = null;
 const companionNightLampEl = document.getElementById('companion-night-lamp') as HTMLDivElement | null;
 const companionGiftChipEl = document.getElementById('companion-gift-chip') as HTMLButtonElement | null;
 const companionLampCloseEl = document.getElementById('companion-lamp-close') as HTMLButtonElement | null;
@@ -928,7 +929,7 @@ function createDualTrackDevTools() {
     const els: HTMLElement[] = [];
     document
       .querySelectorAll<HTMLElement>(
-        '#agent-bubble > .agent-bubble, #skill-bubble-lane > *, #companion-bubble:not(.hidden), #santa-hat-bubble:not(.hidden), #notification-toast:not(.hidden), #skill-dock:not(.hidden) .skill-dock-tray',
+        '#agent-bubble > .agent-bubble, #skill-bubble-lane > *, #cat-speech:not(.hidden), #companion-bubble:not(.hidden), #santa-hat-bubble:not(.hidden), #notification-toast:not(.hidden), #skill-dock:not(.hidden) .skill-dock-tray',
       )
       .forEach((el) => {
         if (el.offsetParent !== null && el.offsetWidth > 0 && el.offsetHeight > 0) {
@@ -2021,6 +2022,55 @@ function setAllPeekPreview(edge: PeekEdge): void {
   engine3d?.setPeekPreview(edge);
 }
 
+function hideCatSpeech(): void {
+  if (catSpeechTimer !== null) {
+    window.clearTimeout(catSpeechTimer);
+    catSpeechTimer = null;
+  }
+  if (catSpeechEl.classList.contains('hidden')) return;
+  catSpeechEl.classList.add('hidden');
+  scheduleAgentBubbleLayout();
+}
+
+function showCatSpeech(text: string, durationMs = 2200): void {
+  if (privacyActive) return;
+  if (catSpeechTimer !== null) window.clearTimeout(catSpeechTimer);
+  if (catSpeechEl.classList.contains('hidden') || catSpeechEl.textContent !== text) {
+    catSpeechEl.textContent = text;
+    catSpeechEl.classList.remove('hidden');
+    scheduleAgentBubbleLayout();
+  }
+  catSpeechTimer = window.setTimeout(hideCatSpeech, durationMs);
+}
+
+const CAT_AFFECTION_TEXT = '我爱你喵！';
+const PETTING_SPEECH_HEART_COUNT = 5;
+const PETTING_SPEECH_MAX_HEART_GAP_MS = 1000;
+let consecutivePettingHearts = 0;
+let lastPettingHeartAt = -Infinity;
+
+function handlePettingHeart(): void {
+  const now = performance.now();
+  if (now - lastPettingHeartAt > PETTING_SPEECH_MAX_HEART_GAP_MS) {
+    consecutivePettingHearts = 0;
+  }
+  lastPettingHeartAt = now;
+  consecutivePettingHearts += 1;
+  if (consecutivePettingHearts >= PETTING_SPEECH_HEART_COUNT) {
+    showCatSpeech(CAT_AFFECTION_TEXT);
+  }
+}
+
+function showDizzySpeech(): void {
+  showCatSpeech('好晕喵！');
+}
+
+function resetPettingSpeech(): void {
+  consecutivePettingHearts = 0;
+  lastPettingHeartAt = -Infinity;
+  hideCatSpeech();
+}
+
 let lastPetSyncAt = 0;
 let lastDragVelSyncAt = 0;
 function syncPetInteractionToLive(ev: PetInteractionEvent): void {
@@ -2065,7 +2115,7 @@ function getActiveTreatEngine(): KuroCatEngine | KuroCatEngine3D | null {
 
 function renderTreatHud(st: TreatStatusSnapshot): void {
   if (!treatHudPillEl) return;
-  if (!st.active) {
+  if (!st.active || (st.phase === 'afterglow' && !st.autoDemo)) {
     if (!treatHudPillEl.classList.contains('hidden')) {
       treatHudPillEl.classList.add('hidden');
       syncWin7OverlayFn?.(false);
@@ -2130,14 +2180,14 @@ function handleTreatEngineUpdate(source: '2d' | '3d', st: TreatStatusSnapshot): 
     if (!st.autoDemo) {
       void invoke('record_treat_fed', { flavor: st.flavor }).catch(() => {});
       companionDirector?.recordPetInteraction('treat', st.flavor);
-      onDesktopTreatFinished(st.flavor);
+      onDesktopTreatFinished();
     }
   } else if (source === '3d' && st.fedCount > lastTreatFedCount3d) {
     lastTreatFedCount3d = st.fedCount;
     if (!st.autoDemo) {
       void invoke('record_treat_fed', { flavor: st.flavor }).catch(() => {});
       companionDirector?.recordPetInteraction('treat', st.flavor);
-      onDesktopTreatFinished(st.flavor);
+      onDesktopTreatFinished();
     }
   }
 
@@ -2159,17 +2209,16 @@ function handleTreatEngineUpdate(source: '2d' | '3d', st: TreatStatusSnapshot): 
 
 function startTreatModeDesktop(flavor?: string): void {
   const resolved = normalizeTreatFlavor(flavor ?? settings.treatFlavor);
-  if (
-    privacyActive ||
-    isNonCatBreedId(settings.catBreed) ||
-    !hasFishingTreatStock(fishingSnapshot, resolved)
-  ) {
+  if (privacyActive || isNonCatBreedId(settings.catBreed)) {
     void invoke('set_treat_active', { active: false }).catch(() => {});
     return;
   }
   closeContextMenu();
   engine3d?.cancelHandover();
   if (tailPickerOpen) closeTailPicker();
+  if (fishingPendingStart || fishingSnapshot.active || fishingController?.isActive()) {
+    stopFishingDesktop();
+  }
   if (cafeModeActive) stopCafeDesktop();
   if (pianoModeActive) stopPianoDesktop();
   if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
@@ -2178,6 +2227,7 @@ function startTreatModeDesktop(flavor?: string): void {
     void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
   }
 
+  hideCatSpeech();
   treatActiveFlavor = resolved;
   treatModeActive = true;
   syncSkillDockState();
@@ -2474,12 +2524,7 @@ function buildFishingCallbacks(): DesktopFishingCallbacks {
       fishingSnapshot = cloneFishingSnapshot(nextSnap);
       syncFishingSnapshotToBackend(true);
     },
-    onStartTreatFeeding(flavor) {
-      stopFishingDesktop();
-      if (!isNonCatBreedId(settings.catBreed)) {
-        startTreatModeDesktop(flavor);
-      }
-    },
+    onStartTreatFeeding: startTreatModeDesktop,
     onExitRequested() {
       stopFishingDesktop();
     },
@@ -2599,8 +2644,8 @@ function syncFishingSnapshotToBackend(immediate = false): void {
   }
 }
 
-function onDesktopTreatFinished(flavor?: string): void {
-  consumeFishingTreatOnSnapshot(fishingSnapshot, flavor ?? treatActiveFlavor);
+function onDesktopTreatFinished(): void {
+  showCatSpeech(CAT_AFFECTION_TEXT);
   fishingSnapshot.luckyCastsLeft = 3;
   fishingController?.applySnapshotFromStore(fishingSnapshot);
   fishingController?.onTreatFeedingFinished(true);
@@ -2938,25 +2983,9 @@ function handleFishingMenuCommand(cmd: FishingMenuCommand): void {
       }
       break;
     }
-    case 'feed-treat': {
-      // Strictly forbid non-cat characters (e.g. Naiwa, DaFeiYu) from eating or consuming cat treats!
-      const flv: FishingTreatFlavor = normalizeFishingTreatFlavor(cmd.flavor);
-      if (
-        privacyActive ||
-        isNonCatBreedId(settings.catBreed) ||
-        !hasFishingTreatStock(fishingSnapshot, flv)
-      ) {
-        syncFishingSnapshotToBackend(true);
-        return;
-      }
-      // Do NOT deduct stock upfront (#239): consume 1 treat only in `onDesktopTreatFinished()`
-      // once the cat actually finishes eating!
-      if (fishingSnapshot.active) {
-        stopFishingDesktop();
-      }
-      startTreatModeDesktop(flv);
+    case 'feed-treat':
+      startTreatModeDesktop(cmd.flavor);
       break;
-    }
     case 'toggle-crown': {
       if (!fishingSnapshot.crownUnlocked) return;
       const nextWear = typeof cmd.wear === 'boolean' ? cmd.wear : !fishingSnapshot.wearCrown;
@@ -3453,18 +3482,27 @@ function stopPianoDesktop(): void {
   requestAnimationFrame(() => syncWin7OverlayFn?.(false));
 }
 
-let pianoRhythmFocusUpdate = Promise.resolve();
+let pianoKeyboardUpdate = Promise.resolve();
 
-function setPianoRhythmKeyboardFocus(enabled: boolean): void {
-  pianoRhythmFocusUpdate = pianoRhythmFocusUpdate
-    .then(() => invoke('set_piano_rhythm_keyboard_focus', { enabled }))
+function updatePianoKeyboard(
+  command: 'set_piano_rhythm_keyboard_focus' | 'set_piano_typing_keyboard_monitor',
+  enabled: boolean,
+): void {
+  pianoKeyboardUpdate = pianoKeyboardUpdate
+    .then(() => invoke(command, { enabled }))
     .then(() => undefined)
-    .catch((error) => console.warn('[KuroCat-Piano] unable to change keyboard focus:', error));
+    .catch((error) => console.warn('[KuroCat-Piano] unable to update keyboard input:', error));
 }
 
 function buildPianoCallbacks(): DesktopPianoCallbacks {
+  const macDesktop = isTauriRuntime && isMacPlatform();
   return {
-    setRhythmKeyboardFocus: isTauriRuntime && isMacPlatform() ? setPianoRhythmKeyboardFocus : undefined,
+    setRhythmKeyboardFocus: macDesktop
+      ? (enabled) => updatePianoKeyboard('set_piano_rhythm_keyboard_focus', enabled)
+      : undefined,
+    setTypingKeyboardMonitoring: macDesktop
+      ? (enabled) => updatePianoKeyboard('set_piano_typing_keyboard_monitor', enabled)
+      : undefined,
     onExitRequested: () => stopPianoDesktop(),
     onDragWindowRequested: () => requestFishingWindowDrag?.(),
     isSoundMuted: () => Boolean(settings.soundMuted),
@@ -4030,15 +4068,17 @@ function applyAgentBubbleStackPosition(): {
   const toastVisible = Boolean(
     !privacyActive && notificationToastEl && !notificationToastEl.classList.contains('hidden'),
   );
-  const visible = agentVisible || skillVisible || companionVisible || santaVisible || toastVisible;
+  const speechVisible = !privacyActive && !catSpeechEl.classList.contains('hidden');
+  const otherBubblesVisible = agentVisible || skillVisible || companionVisible || santaVisible || toastVisible;
+  const visible = speechVisible || otherBubblesVisible;
 
   // Speech-bubble tail triangle only appears when that speech bubble is the lowest visible item in the stack
   if (companionBubbleEl) {
-    companionBubbleEl.dataset.stacked = agentVisible || skillVisible ? 'above' : 'solo';
+    companionBubbleEl.dataset.stacked = speechVisible || agentVisible || skillVisible ? 'above' : 'solo';
   }
   if (santaHatBubbleEl) {
     santaHatBubbleEl.dataset.stacked =
-      agentVisible || skillVisible || companionVisible ? 'above' : 'solo';
+      speechVisible || agentVisible || skillVisible || companionVisible ? 'above' : 'solo';
   }
 
   if (overheadStackEl) {
@@ -4046,7 +4086,7 @@ function applyAgentBubbleStackPosition(): {
   }
 
   const lowestHasTail =
-    !agentVisible && !skillVisible && (companionVisible || santaVisible);
+    speechVisible || (!agentVisible && !skillVisible && (companionVisible || santaVisible));
   const tailPx = lowestHasTail ? 6 : 0;
   const measuredStackH = visible && overheadStackEl ? Math.ceil(overheadStackEl.offsetHeight) : 0;
   const totalStackH = measuredStackH + tailPx;
@@ -4137,7 +4177,7 @@ function applyAgentBubbleStackPosition(): {
   const headroomWanted = visible || canLiftPianoIntoHeadroom;
   const handoverActive = Boolean(document.documentElement.style.getPropertyValue('--pet-stage-w'));
   const neededHorizLog =
-    headroomWanted && !handoverActive
+    (otherBubblesVisible || canLiftPianoIntoHeadroom) && !handoverActive
       ? Math.max(0, Math.ceil(MIN_BUBBLE_STAGE_W_LOG - stageW))
       : 0;
 
@@ -4337,6 +4377,9 @@ function syncAgentBubbleLayout(): void {
     syncWin7OverlayFn?.(false);
     return;
   }
+  // The native window cannot resize mid-drag. Both drag release paths reschedule layout.
+  if (canvas.classList.contains('pet-dragging') || canvas3d.classList.contains('pet-dragging')) return;
+
   const currentTop = Math.round(appliedBubbleHeadroomLog);
   const currentHoriz = Math.round(appliedBubbleLeftLog + appliedBubbleRightLog);
 
@@ -4709,6 +4752,8 @@ function disposeEngine3D(): void {
   engine3d = null;
   active3d = false;
   old.onAfterRender = null;
+  old.onPettingHeart = null;
+  old.onDizzyFromShake = null;
   old.dispose();
   // Calling forceContextLoss() permanently loses the old <canvas>'s WebGL context per spec;
   // immediately swap in a brand-new <canvas id="pet-canvas-3d"> so switching back to 3D
@@ -4992,6 +5037,8 @@ function disposeEngine2D(): void {
   engine = null;
   old.onDeepSleep = null;
   old.onInteractionSync = null;
+  old.onPettingHeart = null;
+  old.onDizzyFromShake = null;
   old.onTreatUpdate = null;
   old.onRenderFishingCatOverlay = null;
   old.onDrawCustomFishingArm = null;
@@ -5034,6 +5081,8 @@ function ensureEngine2D(): Promise<KuroCatEngine | null> {
         void invoke('trim_idle_memory').catch(() => {});
       };
       created.onInteractionSync = syncPetInteractionToLive;
+      created.onPettingHeart = handlePettingHeart;
+      created.onDizzyFromShake = showDizzySpeech;
       created.onTreatUpdate = (st) => handleTreatEngineUpdate('2d', st);
       created.onNightLampReady = () => syncNightLampHitRectToBackend();
       attachEngine2DAfterRender(created);
@@ -5273,6 +5322,8 @@ function activateRenderEngine(): void {
           void invoke('trim_idle_memory').catch(() => {});
         };
         engine3d.onInteractionSync = syncPetInteractionToLive;
+        created.onPettingHeart = handlePettingHeart;
+        created.onDizzyFromShake = showDizzySpeech;
         engine3d.onTreatUpdate = (st) => handleTreatEngineUpdate('3d', st);
         engine3d.onNightLampReady = () => syncNightLampHitRectToBackend();
         attachEngine3DAfterRender(engine3d);
@@ -7002,13 +7053,8 @@ async function bootstrap(): Promise<void> {
     saveAquariumState(aquariumState);
   });
   await listen<string>('kuro-aquarium-feed-treat', (ev) => {
-    const flv = normalizeFishingTreatFlavor(ev.payload);
-    if (!hasFishingTreatStock(fishingSnapshot, flv)) return;
-    stopFishingDesktop();
-    if (!isNonCatBreedId(settings.catBreed)) {
-      setHoverFadeState(false, true);
-      startTreatModeDesktop(flv);
-    }
+    setHoverFadeState(false, true);
+    startTreatModeDesktop(ev.payload);
   });
   await listen<Partial<Record<FishingTreatFlavor, number>>>('kuro-aquarium-treat-delta', (ev) => {
     if (!ev.payload || typeof ev.payload !== 'object') return;
@@ -7449,6 +7495,9 @@ async function bootstrap(): Promise<void> {
     }
   };
   (window as KuroWindowDispatchBridge).__kuroDispatchInput = handleKuroInput;
+  (window as KuroWindowDispatchBridge).__kuroDispatchPianoTyping = () => {
+    pianoController?.onTypingStrike();
+  };
   // Scope to "main" so Tauri v2's default EventTarget::Any never lets
   // `app.emit_to("live", "kuro-input", ...)` double-deliver into the desktop pet window.
   await listen<InputEvent>(
@@ -7479,6 +7528,7 @@ async function bootstrap(): Promise<void> {
   await listen<boolean>('kuro-privacy', (ev) => {
     privacyActive = Boolean(ev.payload);
     if (privacyActive) {
+      resetPettingSpeech();
       exclusiveModeLaunchSeq += 1;
       setHoverFadeState(false, true);
       releaseVirtualKey(true);
@@ -7503,6 +7553,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const cleanupTransientPetOverlays = () => {
+    resetPettingSpeech();
     setHoverFadeState(false, true);
     releaseVirtualKey(true);
     syncKeyboardHoverCursor(false);
@@ -8981,6 +9032,9 @@ async function bootstrap(): Promise<void> {
         }
         if (!btnUnlockPetEl.classList.contains('hidden')) {
           pushElementOverlayRect(btnUnlockPetEl, 999);
+        }
+        if (!catSpeechEl.classList.contains('hidden')) {
+          pushElementOverlayRect(catSpeechEl, 11);
         }
         if (notificationToastEl && !notificationToastEl.classList.contains('hidden')) {
           pushElementOverlayRect(notificationToastEl, 999);

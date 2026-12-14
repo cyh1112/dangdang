@@ -3467,6 +3467,18 @@ fn set_piano_rhythm_keyboard_focus(window: tauri::WebviewWindow, enabled: bool) 
 }
 
 #[tauri::command]
+fn set_piano_typing_keyboard_monitor(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the desktop pet window can monitor piano typing".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    macos_window::set_piano_typing_keyboard_monitor(&window, enabled).map_err(|err| err.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = enabled;
+    Ok(())
+}
+
+#[tauri::command]
 fn close_piano_menu(app: AppHandle) {
     close_piano_menu_inner(&app);
     let _ = app.emit("kuro-piano-panel-closed", ());
@@ -12209,6 +12221,7 @@ pub fn run() {
             close_piano_menu,
             release_piano_menu_focus,
             set_piano_rhythm_keyboard_focus,
+            set_piano_typing_keyboard_monitor,
             piano_history_list,
             piano_history_add,
             piano_history_delete,

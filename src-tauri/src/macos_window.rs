@@ -1,13 +1,17 @@
+use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSEvent,
-    NSFloatingWindowLevel, NSModalPanelWindowLevel, NSNormalWindowLevel, NSScreen,
+    NSEventMask, NSEventModifierFlags, NSFloatingWindowLevel, NSModalPanelWindowLevel,
+    NSNormalWindowLevel, NSScreen,
     NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior as Behavior, NSWorkspace,
     NSWorkspaceDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
 };
@@ -1974,22 +1978,72 @@ pub fn activate_menu_window(window: &WebviewWindow) {
     });
 }
 
+fn apply_piano_keyboard_focus(pet: &WebviewWindow, enabled: bool, focus_now: bool) {
+    if pet.set_focusable(enabled).is_err() {
+        return;
+    }
+    if !enabled {
+        // Setting focusable(false) affects future clicks. Release an existing key window too.
+        with_native_window(pet, |_, native| {
+            if native.isKeyWindow() {
+                native.resignKeyWindow();
+            }
+        });
+    } else if focus_now {
+        let _ = pet.set_focus();
+    }
+}
+
 pub fn set_piano_rhythm_keyboard_focus(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
     let pet = window.clone();
+    window.run_on_main_thread(move || apply_piano_keyboard_focus(&pet, enabled, true))
+}
+
+thread_local! {
+    static PIANO_TYPING_MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+pub fn set_piano_typing_keyboard_monitor(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
+    let pet = window.clone();
     window.run_on_main_thread(move || {
-        if pet.set_focusable(enabled).is_err() {
-            return;
-        }
-        if enabled {
-            let _ = pet.set_focus();
-        } else {
-            // Setting focusable(false) affects future clicks. Release an existing key window too.
-            with_native_window(&pet, |_, native| {
-                if native.isKeyWindow() {
-                    native.resignKeyWindow();
+        PIANO_TYPING_MONITOR.with(|slot| {
+            let mut monitor = slot.borrow_mut();
+            if !enabled {
+                if let Some(token) = monitor.take() {
+                    // The token came from NSEvent and is removed on the main thread.
+                    unsafe { NSEvent::removeMonitor(&token) };
                 }
-            });
-        }
+                return;
+            }
+
+            if monitor.is_none() {
+                let handler = RcBlock::new(|event: NonNull<NSEvent>| {
+                    if !PET_SHOULD_BE_VISIBLE.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let event = unsafe { event.as_ref() };
+                    let shortcut_modifiers = NSEventModifierFlags::Command
+                        | NSEventModifierFlags::Control
+                        | NSEventModifierFlags::Option
+                        | NSEventModifierFlags::Function;
+                    // Tab (0x30) and Escape (0x35) remain navigation keys.
+                    if event.isARepeat()
+                        || event.modifierFlags().intersects(shortcut_modifiers)
+                        || matches!(event.keyCode(), 0x30 | 0x35)
+                    {
+                        return;
+                    }
+                    // Typing advances the selected score. The actual key never reaches the webview.
+                    eval_main_json_dispatch("__kuroDispatchPianoTyping", "null");
+                });
+                *monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+                    NSEventMask::KeyDown,
+                    &handler,
+                );
+            }
+        });
+        // A click can focus the pet for local typing without stealing focus from the current app.
+        apply_piano_keyboard_focus(&pet, enabled, false);
     })
 }
 

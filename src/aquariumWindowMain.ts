@@ -117,11 +117,6 @@ const treatBtns: Record<FishingTreatFlavor, HTMLButtonElement> = {
   salmon: document.getElementById('aq-treat-salmon') as HTMLButtonElement,
   lobster: document.getElementById('aq-treat-lobster') as HTMLButtonElement,
 };
-const treatCntEls: Record<FishingTreatFlavor, HTMLSpanElement> = {
-  chicken: document.getElementById('aq-cnt-chicken') as HTMLSpanElement,
-  salmon: document.getElementById('aq-cnt-salmon') as HTMLSpanElement,
-  lobster: document.getElementById('aq-cnt-lobster') as HTMLSpanElement,
-};
 
 const channel =
   !IS_PREVIEW && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(AQUARIUM_CHANNEL_NAME) : null;
@@ -166,7 +161,6 @@ function emitTreatDelta(deltas: Partial<Record<FishingTreatFlavor, number>>): vo
     }
   }
   if (Object.keys(clean).length === 0) return;
-  renderTreatShelf();
   if (IS_TAURI) {
     invoke('aquarium_exchange_treat_delta', { deltas: clean }).catch(() => {});
   } else {
@@ -219,9 +213,6 @@ function renderStaticChrome(): void {
 
 function renderTreatShelf(): void {
   for (const flv of ['chicken', 'salmon', 'lobster'] as const) {
-    const stock = Math.max(0, Math.floor(fishingSnapshot.treatBag?.[flv] ?? 0));
-    treatCntEls[flv].textContent = String(stock);
-    treatBtns[flv].disabled = stock <= 0;
     treatBtns[flv].title = isEn()
       ? `Feed ${FLAVOR_LABEL_EN[flv]} to KuroCat`
       : `给小猫喂 ${FLAVOR_LABEL_ZH[flv]}`;
@@ -836,8 +827,6 @@ closeTankBtn.addEventListener('click', () => {
 
 for (const flv of ['chicken', 'salmon', 'lobster'] as const) {
   treatBtns[flv].addEventListener('click', () => {
-    const stock = Math.max(0, Math.floor(fishingSnapshot.treatBag?.[flv] ?? 0));
-    if (stock <= 0) return;
     if (IS_TAURI) {
       invoke('aquarium_feed_treat_from_tank', { flavor: flv }).catch(() => {});
     }

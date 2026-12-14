@@ -1844,6 +1844,8 @@ export class KuroCatEngine3D {
   private lampPullClicked = false;
   private readonly tmpLampHandle = new THREE.Vector3();
   private nextHeartAt = 0;
+  private lastHeadRubAt = -100;
+  private lastChinRubAt = -100;
   private tailRecoil = 0;
   private tailGlanceUntil = -100;
   private tailGlanceAmt = 0;
@@ -1903,6 +1905,8 @@ export class KuroCatEngine3D {
   private sleepTrimSent = false;
   public onDeepSleep: (() => void) | null = null;
   public onInteractionSync: ((ev: PetInteractionEvent) => void) | null = null;
+  public onPettingHeart: (() => void) | null = null;
+  public onDizzyFromShake: (() => void) | null = null;
   public onTreatUpdate: ((status: TreatStatusSnapshot) => void) | null = null;
   public onAfterRender: (() => void) | null = null;
 
@@ -6226,7 +6230,9 @@ export class KuroCatEngine3D {
     this.scruffShakeYTimes = ry.times;
 
     if (rx.triggered || ry.triggered) {
+      const wasDizzy = now < this.dizzyUntil;
       this.triggerDizzyDemo(3.8);
+      if (!wasDizzy) this.onDizzyFromShake?.();
       this.onInteractionSync?.({ kind: 'emotion', emotion: 'dizzy', source: 'desktop' });
     }
   }
@@ -6834,12 +6840,14 @@ export class KuroCatEngine3D {
         if (isChinZone) {
           this.chinUntil = Math.max(this.chinUntil, this.elapsed + 0.52);
           this.nextHeartAt = Math.min(this.nextHeartAt, this.elapsed + 0.14);
+          this.lastChinRubAt = this.elapsed;
           this.onInteractionSync?.({ kind: 'pet', zone: 'chin' });
         } else {
           this.petting = true;
           this.petUntil = this.elapsed + 0.36;
           this.petX = clamp(this.cursorNdc.x * 2.0, -1, 1);
           this.hadHeartyPet = true;
+          this.lastHeadRubAt = this.elapsed;
           this.onInteractionSync?.({ kind: 'pet', zone: 'head', petX: this.petX });
         }
         this.wake('gentle');
@@ -6953,6 +6961,7 @@ export class KuroCatEngine3D {
             this.wakeAt = -100;
             this.isCross = false;
             this.annoy = 0;
+            this.lastChinRubAt = this.elapsed;
             this.onInteractionSync?.({ kind: 'pet', zone: 'chin' });
           }
         } else if (this.peekAmt > 0.35 || hits[0].point.y >= 1.15) {
@@ -6967,6 +6976,7 @@ export class KuroCatEngine3D {
             this.wakeAt = -100;
             this.isCross = false;
             this.annoy = 0;
+            this.lastHeadRubAt = this.elapsed;
             this.onInteractionSync?.({ kind: 'pet', zone: 'head', petX: this.petX });
           }
         }
@@ -8342,15 +8352,22 @@ export class KuroCatEngine3D {
     const chinTarget = chinActive ? 1 : chinAnticipateNow ? 0.58 : 0;
     this.chinAmt += (chinTarget - this.chinAmt) * approach(chinActive ? 10 : 6.5, dt);
     if (this.chinAmt < 0.004 && chinTarget === 0) this.chinAmt = 0;
-    if (chinActive && this.chinAmt > 0.42 && t >= this.nextHeartAt) {
+    const chinHeart = chinActive && this.chinAmt > 0.42;
+    const headHeart =
+      !isNaiwa && !this.privacyMode && !this.isCross && !scruffWanted && !boopActive && !dizzyActive &&
+      this.petting && t < this.petUntil && t - this.lastHeadRubAt < 0.42;
+    if ((chinHeart || headHeart) && t >= this.nextHeartAt) {
       this.nextHeartAt = t + 0.44 + Math.random() * 0.24;
       this.headMount.updateMatrixWorld(false);
       const side = Math.random() < 0.5 ? -1 : 1;
       const hPos = this.tmpFxPos
-        .set(side * (0.42 + Math.random() * 0.14), 0.06 + Math.random() * 0.12, 0.26)
+        .set(side * (0.42 + Math.random() * 0.14), (chinHeart ? 0.06 : 0.34) + Math.random() * 0.12, 0.26)
         .applyMatrix4(this.headMount.matrixWorld)
         .clone();
       this.spawnFx('heart', hPos, new THREE.Vector3(side * 0.08, 0.44, 0.02), 0.22, 1.45);
+      if (headHeart || (chinHeart && t - this.lastChinRubAt < 0.42)) {
+        this.onPettingHeart?.();
+      }
     }
 
     // Tail poke recoil + learned protective tail-guard hover + suspicious side glance + synced "老吴~" angry yowl mouth envelope
