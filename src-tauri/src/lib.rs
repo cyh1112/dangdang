@@ -35,6 +35,7 @@ mod tray;
 mod trackpad;
 mod wardrobe;
 mod win_autostart;
+mod work_reminder;
 #[cfg(windows)]
 mod win7_layered;
 #[cfg(windows)]
@@ -12065,6 +12066,7 @@ pub fn run() {
             #[cfg(windows)]
             win_start_single_instance_wake_listener(handle.clone());
             start_skills_workday_watcher(handle.clone());
+            work_reminder::start(handle.clone());
             if !config::MACOS_DEBUG_PROFILE {
                 std::thread::spawn(|| {
                     companion_hooks::repair_legacy_companion_hooks_on_startup();

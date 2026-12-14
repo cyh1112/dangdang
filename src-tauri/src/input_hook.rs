@@ -484,9 +484,13 @@ pub fn request_windows_kb_rehook() {
     post_windows_thread_msg(&WIN_HOOK_TID, WM_KURO_REHOOK_KB, 0, 0);
 }
 
+pub(crate) fn input_reactions_suspended() -> bool {
+    HOOKS_PAUSED.load(Ordering::Relaxed) || PASSWORD_PRIVACY_ACTIVE.load(Ordering::Relaxed)
+}
+
 #[cfg(target_os = "macos")]
 pub fn trackpad_suspended() -> bool {
-    HOOKS_PAUSED.load(Ordering::Relaxed) || PASSWORD_PRIVACY_ACTIVE.load(Ordering::Relaxed)
+    input_reactions_suspended()
 }
 
 pub fn set_password_privacy_active(active: bool) {
@@ -571,6 +575,37 @@ static PEN_LAST_SEEN_MS: AtomicU64 = AtomicU64::new(0);
 static MOUSE_LAST_SEEN_MS: AtomicU64 = AtomicU64::new(0);
 static FOCUS_TRIGGER_INPUT_MS: AtomicU64 = AtomicU64::new(0);
 static GLOBAL_MOUSE_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "linux")]
+static LAST_WORK_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The age of the latest keyboard or pointer activity. Only the timestamp is used.
+pub(crate) fn work_activity_idle() -> Option<Duration> {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::macos_window::is_display_sleeping() {
+            return None;
+        }
+        macos_hook::work_activity_idle()
+    }
+    #[cfg(windows)]
+    {
+        if is_windows_display_sleeping() {
+            return None;
+        }
+        windows_idle_ms().map(Duration::from_millis)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if is_linux_display_sleeping() {
+            return None;
+        }
+        let last_activity = LAST_WORK_ACTIVITY_MS.load(Ordering::Relaxed);
+        (last_activity != 0)
+            .then(|| Duration::from_millis(monotonic_ms().saturating_sub(last_activity)))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    None
+}
 
 #[inline]
 fn monotonic_ms() -> u64 {
@@ -1453,6 +1488,18 @@ pub fn start_global_hooks(app: AppHandle) {
             was_paused = false;
 
             if let Some(msg) = msg {
+                #[cfg(target_os = "linux")]
+                if matches!(
+                    &msg,
+                    RawHookMsg::KeyDown { .. }
+                        | RawHookMsg::KeyUp { .. }
+                        | RawHookMsg::MouseDown(_)
+                        | RawHookMsg::MouseUp(_)
+                        | RawHookMsg::MouseWheel(_)
+                        | RawHookMsg::MouseMove { .. }
+                ) {
+                    LAST_WORK_ACTIVITY_MS.store(monotonic_ms(), Ordering::Relaxed);
+                }
                 match msg {
                     RawHookMsg::KeyDown { vk, scan, source } => {
                         record_focus_trigger_input();
@@ -4645,6 +4692,7 @@ pub mod macos_hook {
     use tauri::AppHandle;
 
     const EVENT_SOURCE_COMBINED_SESSION: i32 = 0;
+    const EVENT_SOURCE_HID_SYSTEM: i32 = 1;
     const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
     const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
     const K_CG_MOUSE_BUTTON_CENTER: u32 = 2;
@@ -4824,6 +4872,23 @@ pub mod macos_hook {
             _ => return,
         };
         let _ = tx.try_send(message);
+    }
+
+    pub(super) fn work_activity_idle() -> Option<std::time::Duration> {
+        POINTER_EVENTS
+            .iter()
+            .copied()
+            .chain([NSEventType::KeyDown, NSEventType::KeyUp, NSEventType::FlagsChanged])
+            .filter_map(|event_type| {
+                let seconds = unsafe {
+                    CGEventSourceSecondsSinceLastEventType(
+                        EVENT_SOURCE_HID_SYSTEM,
+                        event_type.0 as u32,
+                    )
+                };
+                std::time::Duration::try_from_secs_f64(seconds).ok()
+            })
+            .min()
     }
 
     pub fn seconds_since_last_pointer_input() -> f64 {

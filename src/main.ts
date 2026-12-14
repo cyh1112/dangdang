@@ -7525,6 +7525,13 @@ async function bootstrap(): Promise<void> {
     applyBubbleHeadroomSync(ev.payload ?? null);
   });
 
+  await listen('kuro-work-break-reminder', () => {
+    if (privacyActive || pausedGuardActive || displaySleeping) return;
+    if (active3d && engine3d) engine3d.triggerChinScratchDemo();
+    else engine?.triggerChinScratchDemo();
+    showCatSpeech('快来陪我玩嘛！');
+  });
+
   await listen<boolean>('kuro-privacy', (ev) => {
     privacyActive = Boolean(ev.payload);
     if (privacyActive) {
