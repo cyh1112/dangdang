@@ -522,7 +522,8 @@ function drawCornerFiligree(ctx: CanvasRenderingContext2D, x: number, y: number)
 function formatModeBadgeText(input: PianoResultPosterInput): string {
   const diff = (input.difficultyLabel || '🌸 轻松').trim();
   const mode = input.laneCount === 2 ? '2K 卷轴' : `${input.laneCount}K 瀑布`;
-  const rawKm = (input.keymapLabel || (input.laneCount === 6 ? 'SDFJKL' : 'DFJK')).trim();
+  const defaultKeymap = input.laneCount === 6 ? 'SDFJKL' : input.laneCount === 2 ? 'DFJK' : 'HJKL';
+  const rawKm = (input.keymapLabel || defaultKeymap).trim();
   // Keep compact keymap text in the pill (strip redundant verbose prefix if caller passed full label)
   const kmCompact = rawKm
     .replace(/^⌨️\s*双手\s*/u, '')

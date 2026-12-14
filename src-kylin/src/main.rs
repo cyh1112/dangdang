@@ -51,8 +51,8 @@ pub mod progress;
 pub mod skills;
 #[path = "../../src-tauri/src/skills_image.rs"]
 pub mod skills_image;
-#[path = "../../src-tauri/src/updater.rs"]
-pub mod updater;
+#[path = "../../src-tauri/src/app_support.rs"]
+pub mod app_support;
 #[path = "../../src-tauri/src/wardrobe.rs"]
 pub mod wardrobe;
 
@@ -468,12 +468,12 @@ fn main() {
         #[cfg(target_arch = "loongarch64")]
         println!(
             "KuroCat {} (uos20/kylin-v10 loongarch64 abi1.0 gtk3+webkit2gtk-4.0)",
-            updater::CURRENT_VERSION
+            app_support::CURRENT_VERSION
         );
         #[cfg(not(target_arch = "loongarch64"))]
         println!(
             "KuroCat {} (kylin-v10 gtk3+webkit2gtk-4.0)",
-            updater::CURRENT_VERSION
+            app_support::CURRENT_VERSION
         );
         return;
     }

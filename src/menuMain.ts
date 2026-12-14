@@ -21,7 +21,6 @@ import {
   syncInlineWardrobe,
 } from './menuInlineWardrobe';
 import {
-  checkInlineSkillUpdates,
   clearSkillWorkflowActive,
   initInlineSkills,
   isSkillTextInputFocused,
@@ -133,31 +132,9 @@ interface AppSettings {
   companionNightLamp?: boolean;
 }
 
-interface UpdateInfo {
-  currentVersion: string;
-  latestVersion: string;
-  hasUpdate: boolean;
-  releaseUrl: string;
-  changelogUrl?: string;
-  assetName: string | null;
-  downloadUrl: string | null;
-  assetSha256: string | null;
-  assetSize: number | null;
-  installKind: string;
-  notesSummary: string;
-  releaseNotes?: string[];
-}
-
-interface UpdateProgressEvent {
-  stage: 'checking' | 'available' | 'up_to_date' | 'downloading' | 'verifying' | 'installing' | 'error';
-  message: string;
-  info?: UpdateInfo | null;
-}
-
 interface AdminStatus {
   supported: boolean;
   elevated: boolean;
-  macInputDiag?: boolean;
   linuxWaylandInputHint?: boolean;
 }
 
@@ -341,9 +318,6 @@ let resolvedBackendLocale: string | null = null;
 let sliderDragging = false;
 let opacitySliderDragging = false;
 let volumeSliderDragging = false;
-let currentAppVersion = '5.2.0';
-let cachedUpdateInfo: UpdateInfo | null = null;
-let updateBusy = false;
 const LAST_MENU_TAB_STORAGE_KEY = 'kurocat_menu_last_tab';
 
 function loadLastMenuTab(): MenuTabId {
@@ -374,7 +348,7 @@ let interactCollapsed: Record<InteractSectionId, boolean> = loadInteractCollapse
 let shouldScrollActiveBreed = true;
 let settingsPatchSeq = 0;
 let padUnavailable = false;
-let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
+let adminStatus: AdminStatus = { supported: false, elevated: false };
 let waylandGrantInFlight = false;
 let petRuntimeStatus: PetRuntimeStatus = { visible: true, pausedGuard: false };
 let displaySelectorState: DisplaySelectorState = {
@@ -389,6 +363,32 @@ let nameTagDebounceTimer: number | null = null;
 let lastSyncedTagBreed = '';
 
 const menuEl = document.getElementById('context-menu') as HTMLDivElement;
+const quickActionsEl = document.getElementById('quick-actions');
+const quickFishingBtn = document.querySelector<HTMLButtonElement>('#quick-action-fishing');
+const quickTreatBtn = document.querySelector<HTMLButtonElement>('#quick-action-treat');
+const quickPianoBtn = document.querySelector<HTMLButtonElement>('#quick-action-piano');
+const quickActionButtons = quickActionsEl?.querySelectorAll('button');
+const menuWindow = window as Window & {
+  __kuroQuickActionsRing?: { diameter: number; centers: [number, number][] } | null;
+};
+
+function syncQuickActionsRing(): void {
+  const ring = menuWindow.__kuroQuickActionsRing;
+  document.documentElement.classList.toggle('quick-actions-radial', Boolean(ring));
+  if (!ring) return;
+  quickActionsEl?.style.setProperty('--quick-action-diameter', `${ring.diameter}px`);
+  quickActionButtons?.forEach((button, i) => {
+    const [x, y] = ring.centers[i];
+    button.style.setProperty('--quick-action-x', `${x}px`);
+    button.style.setProperty('--quick-action-y', `${y}px`);
+  });
+}
+
+window.addEventListener('kuro-quick-actions-ring', syncQuickActionsRing);
+syncQuickActionsRing();
+quickActionsEl?.addEventListener('click', (event) => {
+  if (event.target === quickActionsEl && menuWindow.__kuroQuickActionsRing) closeMenu();
+});
 const tabBodyEl = document.getElementById('menu-tab-body') as HTMLDivElement | null;
 const breedCardEl = document.getElementById('breed-card') as HTMLElement | null;
 const btnBreedCollapseEl = document.getElementById('btn-breed-collapse') as HTMLButtonElement | null;
@@ -424,8 +424,8 @@ const sysAdminBannerEl = document.getElementById('sys-admin-banner') as HTMLDivE
 const swAutostartEl = document.getElementById('sw-autostart') as HTMLButtonElement | null;
 const autostartAdminWrapEl = document.getElementById('autostart-admin-wrap') as HTMLDivElement | null;
 const swAutostartAdminEl = document.getElementById('sw-autostart-admin') as HTMLButtonElement | null;
-const btnMacInputDiagEl = document.getElementById('btn-mac-input-diag') as HTMLButtonElement | null;
-const macInputDiagLabelEl = document.getElementById('mac-input-diag-label') as HTMLSpanElement | null;
+const btnWaylandInputHintEl = document.getElementById('btn-wayland-input-hint') as HTMLButtonElement | null;
+const waylandInputHintLabelEl = document.getElementById('wayland-input-hint-label') as HTMLSpanElement | null;
 const btnHeaderLockEl = document.getElementById('btn-header-lock') as HTMLButtonElement | null;
 const mcpCardBodyEl = document.getElementById('mcp-card-body') as HTMLDivElement | null;
 const companionCardBodyEl = document.getElementById('companion-card-body') as HTMLDivElement | null;
@@ -436,8 +436,6 @@ const streamPaneObsEl = document.getElementById('stream-pane-obs') as HTMLDivEle
 const streamPaneLiveEl = document.getElementById('stream-pane-live') as HTMLDivElement | null;
 let activeStreamTab: 'obs' | 'live' = 'obs';
 let streamTabUserSelected = false;
-const btnCheckUpdateEl = document.getElementById('btn-check-update') as HTMLButtonElement | null;
-const btnUpdateChangelogEl = document.getElementById('btn-update-changelog') as HTMLButtonElement | null;
 const lockKbdEl = document.getElementById('lock-kbd') as HTMLElement | null;
 const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HTMLElement | null;
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
@@ -717,16 +715,6 @@ function formatBreedPillLabel(cat: CatSkinConfig): string {
   return displayName.startsWith(emoji) ? displayName : `${emoji} ${displayName}`;
 }
 
-function formatHeaderCatName(cat: CatSkinConfig): string {
-  const emoji = cat.emoji || (cat.id === 'naiwa' ? '🐸' : cat.id === 'dafeiyu' ? '🐳' : '🐱');
-  const displayName = localizeBreedName(cat.id, cat.name, cat.builtin);
-  const bareName =
-    cat.emoji && displayName.startsWith(cat.emoji)
-      ? displayName.slice(cat.emoji.length).trimStart()
-      : displayName;
-  return `${emoji} KuroCat · ${bareName}`;
-}
-
 function switchTab(nextTab: MenuTabId, persist = true): void {
   activeTab = nextTab;
   if (persist) {
@@ -748,48 +736,12 @@ function switchTab(nextTab: MenuTabId, persist = true): void {
   }
 }
 
-function renderFooterUpdateState(customLabel?: string, ready = false): void {
-  const hint = document.getElementById('update-hint');
-  const hasUpd = Boolean(cachedUpdateInfo?.hasUpdate);
-  const isReady = ready || hasUpd;
-  if (btnCheckUpdateEl) {
-    btnCheckUpdateEl.classList.toggle('update-ready', isReady);
-    if (hasUpd && cachedUpdateInfo) {
-      const notesPreview =
-        cachedUpdateInfo.releaseNotes && cachedUpdateInfo.releaseNotes.length > 0
-          ? cachedUpdateInfo.releaseNotes.join('\n')
-          : cachedUpdateInfo.notesSummary || '';
-      const verSpan = `v${currentAppVersion} → v${cachedUpdateInfo.latestVersion}`;
-      btnCheckUpdateEl.title = notesPreview
-        ? `${verSpan}\n${notesPreview}`
-        : `${verSpan} · ${t('menu.update_ready', { ver: cachedUpdateInfo.latestVersion })}`;
-    } else {
-      btnCheckUpdateEl.title = `v${currentAppVersion}`;
-    }
-  }
-  if (btnUpdateChangelogEl) {
-    btnUpdateChangelogEl.classList.toggle('hidden', !hasUpd);
-    if (hasUpd && cachedUpdateInfo) {
-      const baseTitle = t('menu.update_changelog_title', { ver: cachedUpdateInfo.latestVersion });
-      const notesPreview =
-        cachedUpdateInfo.releaseNotes && cachedUpdateInfo.releaseNotes.length > 0
-          ? cachedUpdateInfo.releaseNotes.join('\n')
-          : cachedUpdateInfo.notesSummary || '';
-      btnUpdateChangelogEl.title = notesPreview ? `${baseTitle}\n${notesPreview}` : baseTitle;
-    }
-  }
-  if (!hint) return;
-  if (customLabel) {
-    hint.textContent = customLabel;
-  } else if (hasUpd && cachedUpdateInfo) {
-    hint.textContent = `⬆ v${currentAppVersion}→${cachedUpdateInfo.latestVersion}`;
-  } else {
-    hint.textContent = t('menu.check_update', { ver: currentAppVersion });
-  }
-}
-
 function closeMenu(): void {
   void invoke('close_context_menu');
+}
+
+function openFullSettings(): void {
+  void invoke('open_context_menu').catch((err) => console.warn('Unable to open settings:', err));
 }
 
 function updateScaleSliderVisual(scaleVal: number): void {
@@ -1305,6 +1257,10 @@ function syncFishingUI(): void {
   if (btnTileFishingEl) {
     btnTileFishingEl.setAttribute('aria-pressed', fishingState.active ? 'true' : 'false');
   }
+  if (quickFishingBtn) {
+    quickFishingBtn.setAttribute('aria-pressed', String(fishingState.active));
+    quickFishingBtn.title = t(fishingState.active ? 'menu.fishing_stop_btn' : 'menu.tile_fishing_title');
+  }
   if (tileFishingTitleEl) {
     tileFishingTitleEl.textContent = fishingState.active
       ? t('menu.tile_fishing_active')
@@ -1440,6 +1396,10 @@ function syncFishingUI(): void {
   if (btnTileTreatEl) {
     btnTileTreatEl.disabled = isNonCat;
   }
+  if (quickTreatBtn) {
+    quickTreatBtn.disabled = isNonCat;
+    quickTreatBtn.title = treatSubText;
+  }
   if (tileTreatSubEl) {
     tileTreatSubEl.textContent = treatSubText;
   }
@@ -1458,6 +1418,11 @@ function syncFishingUI(): void {
   if (btnTilePianoEl) {
     btnTilePianoEl.disabled = pianoUnsupported;
     btnTilePianoEl.setAttribute('aria-pressed', pianoActive && !pianoUnsupported ? 'true' : 'false');
+  }
+  if (quickPianoBtn) {
+    quickPianoBtn.disabled = pianoUnsupported;
+    quickPianoBtn.setAttribute('aria-pressed', String(pianoActive && !pianoUnsupported));
+    quickPianoBtn.title = pianoActive ? (isZhLoc ? '退出钢琴厅' : 'Exit Piano') : t('menu.quick_piano');
   }
   if (tilePianoTitleEl) {
     tilePianoTitleEl.textContent =
@@ -1702,22 +1667,27 @@ function syncUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   document.documentElement.dir = localeDirection(getActiveLocale());
   applyDomTranslations();
+  quickActionsEl?.setAttribute('aria-label', t('menu.tab_interact'));
   syncCustomBilingualLabels();
 
   if (lockKbdEl) {
     lockKbdEl.textContent = isMacPlatform() ? 'Option' : 'Alt';
   }
-  const macModPrefix = isMacPlatform() ? '⌥⇧' : 'Alt+Shift+';
+  const showGlobalHotkeys = !isMacPlatform();
+  const hotkeyPrefix = 'Alt+Shift+';
+  document.getElementById('sw-emotion-hotkeys')?.classList.toggle('hidden', !showGlobalHotkeys);
+  btnPauseHotkeyEl?.closest('.hotkey-row')?.classList.toggle('hidden', !showGlobalHotkeys);
   if (emotionHotkeysKbdEl) {
-    emotionHotkeysKbdEl.textContent = `${macModPrefix}1~6`;
+    emotionHotkeysKbdEl.classList.toggle('hidden', !showGlobalHotkeys);
+    emotionHotkeysKbdEl.textContent = `${hotkeyPrefix}1~6`;
   }
   document.querySelectorAll<HTMLButtonElement>('[data-emotion]').forEach((btn) => {
     const key = btn.dataset.hotkey;
     const emo = btn.dataset.emotion;
-    if (key && emo) {
-      btn.title = `${t(`menu.emotion_${emo}`)} (${macModPrefix}${key})`;
-    } else if (key) {
-      btn.title = `${macModPrefix}${key}`;
+    if (showGlobalHotkeys && key && emo) {
+      btn.title = `${t(`menu.emotion_${emo}`)} (${hotkeyPrefix}${key})`;
+    } else if (showGlobalHotkeys && key) {
+      btn.title = `${hotkeyPrefix}${key}`;
     }
   });
 
@@ -1751,24 +1721,15 @@ function syncUI(): void {
   }
 
   const adminText = t(adminStatus.elevated ? 'menu.admin_ready' : 'menu.admin_restart');
-  const macDiagText = t('menu.mac_input_diag');
   const waylandDiagText = t('menu.wayland_input_hint');
-  const showWaylandDiag = !adminStatus.supported && !adminStatus.macInputDiag && Boolean(adminStatus.linuxWaylandInputHint);
-  const showHeaderShield = adminStatus.supported || Boolean(adminStatus.macInputDiag) || showWaylandDiag;
+  const showWaylandDiag = !adminStatus.supported && Boolean(adminStatus.linuxWaylandInputHint);
+  const showHeaderShield = adminStatus.supported || showWaylandDiag;
   if (btnHeaderAdminEl) {
     btnHeaderAdminEl.classList.toggle('hidden', !showHeaderShield);
     btnHeaderAdminEl.classList.toggle('is-elevated', adminStatus.supported && adminStatus.elevated);
     btnHeaderAdminEl.disabled = adminStatus.supported && adminStatus.elevated;
-    btnHeaderAdminEl.dataset.action = adminStatus.supported
-      ? 'restart-admin'
-      : adminStatus.macInputDiag
-        ? 'mac-input-diag'
-        : 'wayland-input-hint';
-    const headerTip = adminStatus.supported
-      ? adminText
-      : adminStatus.macInputDiag
-        ? macDiagText
-        : waylandDiagText;
+    btnHeaderAdminEl.dataset.action = adminStatus.supported ? 'restart-admin' : 'wayland-input-hint';
+    const headerTip = adminStatus.supported ? adminText : waylandDiagText;
     btnHeaderAdminEl.title = headerTip;
     btnHeaderAdminEl.setAttribute('aria-label', headerTip);
   }
@@ -1782,17 +1743,15 @@ function syncUI(): void {
   if (footerAdminLabelEl) {
     footerAdminLabelEl.textContent = t(adminStatus.elevated ? 'menu.admin_pill_ready' : 'menu.admin_pill');
   }
-  const showDiagBtn = Boolean(adminStatus.macInputDiag) || showWaylandDiag;
   if (sysAdminBannerEl) {
-    sysAdminBannerEl.classList.toggle('hidden', !showDiagBtn);
+    sysAdminBannerEl.classList.toggle('hidden', !showWaylandDiag);
   }
-  if (btnMacInputDiagEl) {
-    btnMacInputDiagEl.classList.toggle('hidden', !showDiagBtn);
-    btnMacInputDiagEl.dataset.action = adminStatus.macInputDiag ? 'mac-input-diag' : 'wayland-input-hint';
-    btnMacInputDiagEl.title = adminStatus.macInputDiag ? macDiagText : waylandDiagText;
+  if (btnWaylandInputHintEl) {
+    btnWaylandInputHintEl.classList.toggle('hidden', !showWaylandDiag);
+    btnWaylandInputHintEl.title = waylandDiagText;
   }
-  if (macInputDiagLabelEl) {
-    macInputDiagLabelEl.textContent = adminStatus.macInputDiag ? macDiagText : waylandDiagText;
+  if (waylandInputHintLabelEl) {
+    waylandInputHintLabelEl.textContent = waylandDiagText;
   }
 
   // Conditionally reveal MCP, OBS & Live Capture bodies only when enabled
@@ -2067,15 +2026,10 @@ function syncUI(): void {
 
   const headerEl = document.getElementById('menu-header');
   if (headerEl && activeCat) {
-    headerEl.textContent = formatHeaderCatName(activeCat);
     headerEl.style.color = activeCat.accentColor || '#c8f538';
   }
   if (wardrobeCurrentCharEl && activeCat) {
     wardrobeCurrentCharEl.textContent = formatBreedPillLabel(activeCat);
-  }
-
-  if (!updateBusy) {
-    renderFooterUpdateState();
   }
 }
 
@@ -2199,55 +2153,6 @@ async function createDesktopShortcut(): Promise<void> {
   }
 }
 
-async function triggerManualUpdateCheck(): Promise<void> {
-  if (updateBusy) return;
-  if (cachedUpdateInfo?.hasUpdate) {
-    if (cachedUpdateInfo.downloadUrl) {
-      updateBusy = true;
-      renderFooterUpdateState(t('menu.checking_short'), true);
-      closeMenu();
-      try {
-        await invoke('install_update', { info: cachedUpdateInfo });
-      } catch {
-        updateBusy = false;
-        renderFooterUpdateState();
-      }
-      return;
-    }
-    const openUrl = cachedUpdateInfo.changelogUrl || cachedUpdateInfo.releaseUrl;
-    if (openUrl) {
-      void invoke('open_release_page', { url: openUrl });
-      closeMenu();
-      return;
-    }
-  }
-
-  updateBusy = true;
-  renderFooterUpdateState(t('menu.checking_short'), false);
-  // Also refresh installed skills registry in parallel (silent unless updates appear in Interact tab)
-  void checkInlineSkillUpdates(true, true);
-  try {
-    const info = await invoke<UpdateInfo>('check_for_update');
-    updateBusy = false;
-    if (info.hasUpdate) {
-      cachedUpdateInfo = info;
-      renderFooterUpdateState(`⬆ ${t('menu.update_ready', { ver: info.latestVersion })}`, true);
-    } else {
-      cachedUpdateInfo = info;
-      renderFooterUpdateState(`✓ v${info.currentVersion}`, false);
-      setTimeout(() => {
-        renderFooterUpdateState();
-      }, 2200);
-    }
-  } catch {
-    updateBusy = false;
-    renderFooterUpdateState(t('menu.update_retry'), false);
-    setTimeout(() => {
-      renderFooterUpdateState();
-    }, 2200);
-  }
-}
-
 async function bootstrap(): Promise<void> {
   if (!isWindowsPlatform()) {
     const shortcutBtn = document.getElementById('btn-desktop-shortcut');
@@ -2330,6 +2235,7 @@ async function bootstrap(): Promise<void> {
       '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
     );
     if (!target) return;
+    const fromQuickActions = quickActionsEl?.contains(target) === true;
 
     void initReadyPromise.then(() => {
       const fishRuleAttr = target.dataset.fishrule;
@@ -2663,17 +2569,26 @@ async function bootstrap(): Promise<void> {
         case 'open-tail-picker':
           void invoke('open_tail_picker_from_menu');
           break;
-        case 'toggle-fishing':
-          void sendFishingCommand({ action: fishingState.active ? 'stop' : 'start' });
+        case 'open-settings':
+          openFullSettings();
           break;
+        case 'toggle-fishing': {
+          const wasActive = fishingState.active;
+          const command = sendFishingCommand({ action: wasActive ? 'stop' : 'start' });
+          if (fromQuickActions && wasActive) void command.then(closeMenu);
+          break;
+        }
         case 'toggle-cafe':
           if (settings.catBreed === 'dafeiyu' || isOpenCharacterSkinId(settings.catBreed)) break;
           void sendFishingCommand({ action: cafeActive ? 'cafe-stop' : 'cafe-start' });
           break;
-        case 'toggle-piano':
+        case 'toggle-piano': {
           if (isOpenCharacterSkinId(settings.catBreed)) break;
-          void sendFishingCommand({ action: pianoActive ? 'piano-stop' : 'piano-start' });
+          const wasActive = pianoActive;
+          const command = sendFishingCommand({ action: wasActive ? 'piano-stop' : 'piano-start' });
+          if (fromQuickActions && wasActive) void command.then(closeMenu);
           break;
+        }
         case 'toggle-piano-dock': {
           const nextPinned = !isSkillPinnedToDock(CAT_PIANO_SKILL_ID);
           setSkillPinnedToDock(CAT_PIANO_SKILL_ID, nextPinned);
@@ -2709,6 +2624,10 @@ async function bootstrap(): Promise<void> {
             interactCollapsed.treat = false;
             saveInteractCollapsed(interactCollapsed);
             syncInteractCollapseUI();
+            if (fromQuickActions) {
+              switchTab('interact');
+              openFullSettings();
+            }
           }
           break;
         }
@@ -2794,18 +2713,12 @@ async function bootstrap(): Promise<void> {
             void invoke('restart_as_admin').catch(() => {});
           }
           break;
-        case 'mac-input-diag':
-          if (adminStatus.macInputDiag) {
-            closeMenu();
-            void invoke('diagnose_macos_input').catch(() => {});
-          }
-          break;
         case 'wayland-input-hint':
           if (adminStatus.linuxWaylandInputHint && !waylandGrantInFlight) {
             waylandGrantInFlight = true;
             const cmd = 'sudo usermod -aG input "$USER"';
-            const label = macInputDiagLabelEl;
-            if (btnMacInputDiagEl) btnMacInputDiagEl.disabled = true;
+            const label = waylandInputHintLabelEl;
+            if (btnWaylandInputHintEl) btnWaylandInputHintEl.disabled = true;
             if (btnHeaderAdminEl) btnHeaderAdminEl.disabled = true;
             const restoreLabel = () => {
               if (label && adminStatus.linuxWaylandInputHint) {
@@ -2832,7 +2745,7 @@ async function bootstrap(): Promise<void> {
               })
               .finally(() => {
                 waylandGrantInFlight = false;
-                if (btnMacInputDiagEl) btnMacInputDiagEl.disabled = false;
+                if (btnWaylandInputHintEl) btnWaylandInputHintEl.disabled = false;
                 if (btnHeaderAdminEl) {
                   btnHeaderAdminEl.disabled = adminStatus.supported && adminStatus.elevated;
                 }
@@ -2846,18 +2759,6 @@ async function bootstrap(): Promise<void> {
           void invoke('reset_position');
           closeMenu();
           break;
-        case 'check-update':
-          void triggerManualUpdateCheck();
-          break;
-        case 'open-update-changelog': {
-          const url =
-            cachedUpdateInfo?.changelogUrl ||
-            cachedUpdateInfo?.releaseUrl ||
-            'https://github.com/qianyiai/KuroCat/releases/latest';
-          void invoke('open_release_page', { url });
-          closeMenu();
-          break;
-        }
         case 'quit':
           void invoke('quit_app');
           break;
@@ -3036,8 +2937,6 @@ async function bootstrap(): Promise<void> {
       loadedSettings,
       loadedCats,
       loadedWardrobe,
-      ver,
-      cachedUpd,
       resolvedLoc,
       loadedAdmin,
       loadedRuntime,
@@ -3047,8 +2946,6 @@ async function bootstrap(): Promise<void> {
       invoke<AppSettings>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<WardrobeState | null>('get_wardrobe_state').catch(() => null),
-      invoke<string>('get_app_version'),
-      invoke<UpdateInfo | null>('get_cached_update_info').catch(() => null),
       invoke<string>('get_resolved_locale').catch(() => ''),
       invoke<AdminStatus>('get_admin_status').catch(() => ({ supported: false, elevated: false })),
       invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(() => ({
@@ -3082,12 +2979,6 @@ async function bootstrap(): Promise<void> {
       );
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = filterRemovedBuiltins(loadedCats);
-    }
-    if (ver) {
-      currentAppVersion = ver;
-    }
-    if (cachedUpd) {
-      cachedUpdateInfo = cachedUpd;
     }
     if (resolvedLoc) {
       resolvedBackendLocale = resolvedLoc;
@@ -3302,9 +3193,6 @@ async function bootstrap(): Promise<void> {
       userTabClickEpoch += 1;
       switchTab('interact');
     },
-    onCheckAppUpdate: () => {
-      void triggerManualUpdateCheck();
-    },
     isNonCatBreed: () =>
       settings.catBreed === 'dafeiyu' || isOpenCharacterSkinId(settings.catBreed),
     isPianoUnsupportedBreed: () => isOpenCharacterSkinId(settings.catBreed),
@@ -3335,10 +3223,8 @@ async function bootstrap(): Promise<void> {
   document.documentElement.dir = localeDirection(getActiveLocale());
   onLocaleLoaded(() => {
     syncUI();
-    renderFooterUpdateState();
   });
   syncUI();
-  renderFooterUpdateState();
   switchTab(activeTab);
   resolveInitReady();
 
@@ -3731,26 +3617,6 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  await listen<UpdateProgressEvent>('kuro-update-status', (ev) => {
-    if (ev.payload.info) {
-      cachedUpdateInfo = ev.payload.info;
-    }
-    if (ev.payload.stage === 'available' && cachedUpdateInfo?.hasUpdate) {
-      updateBusy = false;
-      renderFooterUpdateState();
-    } else if (
-      ev.payload.stage === 'downloading' ||
-      ev.payload.stage === 'verifying' ||
-      ev.payload.stage === 'installing'
-    ) {
-      updateBusy = true;
-      renderFooterUpdateState(t('menu.checking_short'), true);
-    } else if (ev.payload.stage === 'up_to_date' || ev.payload.stage === 'error') {
-      updateBusy = false;
-      renderFooterUpdateState();
-    }
-  });
-
   await listen('kuro-menu-opened', async () => {
     const openEpoch = userTabClickEpoch;
     try {
@@ -3758,7 +3624,6 @@ async function bootstrap(): Promise<void> {
         latestSettings,
         latestCats,
         latestWardrobe,
-        cachedUpd,
         resolvedLoc,
         hkStatus,
         latestRuntime,
@@ -3768,7 +3633,6 @@ async function bootstrap(): Promise<void> {
         invoke<AppSettings>('get_settings'),
         invoke<CatSkinConfig[]>('get_cats'),
         invoke<WardrobeState | null>('get_wardrobe_state').catch(() => null),
-        invoke<UpdateInfo | null>('get_cached_update_info').catch(() => null),
         invoke<string>('get_resolved_locale').catch(() => ''),
         invoke<string>('get_pause_hotkey_status').catch(() => 'active'),
         invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(() => petRuntimeStatus),
@@ -3807,14 +3671,10 @@ async function bootstrap(): Promise<void> {
             (c.id !== 'silver-shaded' && c.id !== 'maodie' && c.id !== 'banana-cat' && c.id !== 'doge'),
         );
       }
-      if (cachedUpd) {
-        cachedUpdateInfo = cachedUpd;
-      }
       if (resolvedLoc) {
         resolvedBackendLocale = resolvedLoc;
       }
       syncUI();
-      renderFooterUpdateState();
       if (tabBodyEl) tabBodyEl.scrollTop = 0;
     } catch {}
   });

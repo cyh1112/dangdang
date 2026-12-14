@@ -12,7 +12,6 @@ import {
   getDifficultyLabel,
   getKeymapLabel,
   type RhythmDifficulty,
-  type RhythmKeymap,
   type RhythmLaneCount,
 } from './pianoRhythm';
 import {
@@ -227,12 +226,6 @@ function formatDurationMMSS(sec: number): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${r < 10 ? '0' : ''}${r}`;
-}
-
-function shortKeymapChip(km: RhythmKeymap): string {
-  if (km === 'qwer') return 'QWER';
-  if (km === 'wasd') return 'WASD';
-  return 'DFJK';
 }
 
 function shortDifficultyChip(diff: RhythmDifficulty, zh: boolean): string {
@@ -782,9 +775,9 @@ function renderRhythmRow(): void {
     rhythmKeymapBtnEl.classList.remove('hidden');
     rhythmKeymapBtnEl.textContent = zh
       ? getKeymapLabel(r.keymap)
-      : shortKeymapChip(r.keymap);
+      : r.keymap.toUpperCase();
     rhythmKeymapBtnEl.title = zh
-      ? `切换键位：${getKeymapLabel(r.keymap)}（循环 DFJK / QWER / WASD）`
+      ? `切换键位：${getKeymapLabel(r.keymap)}（循环 ${r.lanes === 2 ? 'DFJK' : 'HJKL'} / QWER / WASD）`
       : `Switch keymap (${getKeymapLabel(r.keymap)})`;
   }
 

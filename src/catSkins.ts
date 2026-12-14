@@ -445,6 +445,12 @@ export function supportsAnyPlazaAccessories(breedId: string | null | undefined):
   return breedId !== 'dafeiyu';
 }
 
+export const BLACK_CAT_EYES = {
+  flat: '#f5c446',
+  top: '#ffd75b',
+  bottom: '#e6a928',
+} as const;
+
 export const DEFAULT_BUILTIN_CATS: CatSkinConfig[] = [
   {
     id: 'black',
@@ -452,7 +458,7 @@ export const DEFAULT_BUILTIN_CATS: CatSkinConfig[] = [
     emoji: '🐈‍⬛',
     builtin: true,
     furColor: '#141314',
-    eyeColorTop: '#d4f044',
+    eyeColorTop: BLACK_CAT_EYES.flat,
     accentColor: '#d2f244',
     accentSideColor: '#8cb014',
   },

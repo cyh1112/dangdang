@@ -1,4 +1,4 @@
-import type { CatSkinConfig } from './catSkins';
+import { BLACK_CAT_EYES, type CatSkinConfig } from './catSkins';
 import { NAIWA_SKIN_CONFIG } from './naiwaSkinConfig';
 
 export const BUILTIN_WEB_CATS: CatSkinConfig[] = [
@@ -14,11 +14,11 @@ export const BUILTIN_WEB_CATS: CatSkinConfig[] = [
     tailColor: '#141314',
     tailFluffy: false,
     tailStripes: false,
-    eyeColorTop: '#d4f044',
-    eyeColorBottom: '#d4f044',
+    eyeColorTop: BLACK_CAT_EYES.flat,
+    eyeColorBottom: BLACK_CAT_EYES.flat,
     pupilColor: '#0e0e10',
     eyeCatchlight: false,
-    squintColor: '#d4f044',
+    squintColor: BLACK_CAT_EYES.flat,
     whiskerColor: 'rgba(205, 208, 214, 0.54)',
     armColor: '#141314',
     pawColor: '#141314',

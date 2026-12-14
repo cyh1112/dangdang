@@ -1,8 +1,7 @@
-use crate::cats::{all_cats, CatSkinConfig};
 use crate::config::AppSettings;
 use crate::i18n::{platform_click_through_key, platform_hover_fade_ctrl_key, t, tf};
 use crate::{
-    apply_breed_and_save, apply_keyboard_layout_and_save, apply_keyboard_orientation_and_save,
+    apply_keyboard_layout_and_save, apply_keyboard_orientation_and_save,
     apply_scale_and_save, apply_tail_key_mode_and_save, is_pet_visible, reset_window_position,
     set_pet_always_on_top, set_pet_visible, shutdown_pet_windows, AppState,
 };
@@ -47,7 +46,6 @@ struct TrayCheckHandles {
     obs_anchor_left: CheckMenuItem<Wry>,
     obs_anchor_right: CheckMenuItem<Wry>,
     mcp_toggle: CheckMenuItem<Wry>,
-    breed_items: Vec<(String, CheckMenuItem<Wry>)>,
     scale_25: CheckMenuItem<Wry>,
     scale_50: CheckMenuItem<Wry>,
     scale_75: CheckMenuItem<Wry>,
@@ -101,153 +99,6 @@ fn default_tray_tooltip(lang: &str) -> String {
     t(lang, "tray.tooltip")
 }
 
-fn format_tray_breed_label(lang: &str, cat: &CatSkinConfig) -> String {
-    let display_name = if cat.builtin {
-        let key = format!("breeds.{}", cat.id);
-        let localized = t(lang, &key);
-        if localized == key {
-            cat.name.clone()
-        } else {
-            localized
-        }
-    } else {
-        cat.name.clone()
-    };
-    if let Some(emoji) = cat.emoji.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-        if display_name.starts_with(emoji) {
-            display_name
-        } else {
-            format!("{} {}", emoji, display_name)
-        }
-    } else {
-        format!("🐱 {}", display_name)
-    }
-}
-
-/// Builds a dynamic, anti-crowding Pet Skin submenu containing all built-in and custom skins
-/// with live checkmarks. When a user adds many custom MCP skins, they automatically fold into
-/// a clean nested submenu (and 12-item pages past 14 skins) so the native tray menu never overflows.
-fn build_breed_submenu(
-    app: &AppHandle,
-    lang: &str,
-    active_breed: &str,
-    hide_naiwa: bool,
-) -> tauri::Result<(Submenu<Wry>, Vec<(String, CheckMenuItem<Wry>)>)> {
-    let cats = all_cats();
-    let pinned_first_ids: std::collections::HashSet<String> = crate::wardrobe::load_wardrobe_state()
-        .imported_skins
-        .into_iter()
-        .filter(|s| s.pinned_first)
-        .map(|s| s.id)
-        .collect();
-    let mut pinned: Vec<CatSkinConfig> = Vec::new();
-    let mut builtins: Vec<CatSkinConfig> = Vec::new();
-    let mut customs: Vec<CatSkinConfig> = Vec::new();
-    for cat in cats {
-        if hide_naiwa && cat.id == "naiwa" {
-            continue;
-        }
-        if pinned_first_ids.contains(&cat.id) {
-            pinned.push(cat);
-        } else if cat.builtin {
-            builtins.push(cat);
-        } else {
-            customs.push(cat);
-        }
-    }
-    pinned.extend(builtins);
-    let builtins = pinned;
-
-    let mut handles: Vec<(String, CheckMenuItem<Wry>)> = Vec::new();
-    let mut builtin_items: Vec<CheckMenuItem<Wry>> = Vec::with_capacity(builtins.len());
-    for cat in &builtins {
-        let item = CheckMenuItem::with_id(
-            app,
-            format!("breed_id:{}", cat.id),
-            format_tray_breed_label(lang, cat),
-            true,
-            cat.id == active_breed,
-            None::<&str>,
-        )?;
-        handles.push((cat.id.clone(), item.clone()));
-        builtin_items.push(item);
-    }
-
-    let submenu = Submenu::new(app, t(lang, "tray.breed_menu"), true)?;
-    for item in &builtin_items {
-        submenu.append(item)?;
-    }
-
-    if !customs.is_empty() {
-        let sep = PredefinedMenuItem::separator(app)?;
-        submenu.append(&sep)?;
-
-        if customs.len() <= 6 {
-            for cat in &customs {
-                let item = CheckMenuItem::with_id(
-                    app,
-                    format!("breed_id:{}", cat.id),
-                    format_tray_breed_label(lang, cat),
-                    true,
-                    cat.id == active_breed,
-                    None::<&str>,
-                )?;
-                handles.push((cat.id.clone(), item.clone()));
-                submenu.append(&item)?;
-            }
-        } else {
-            let custom_title = tf(
-                lang,
-                "tray.breed_custom_menu",
-                &[("count", customs.len().to_string())],
-            );
-            let custom_submenu = Submenu::new(app, custom_title, true)?;
-            if customs.len() <= 14 {
-                for cat in &customs {
-                    let item = CheckMenuItem::with_id(
-                        app,
-                        format!("breed_id:{}", cat.id),
-                        format_tray_breed_label(lang, cat),
-                        true,
-                        cat.id == active_breed,
-                        None::<&str>,
-                    )?;
-                    handles.push((cat.id.clone(), item.clone()));
-                    custom_submenu.append(&item)?;
-                }
-            } else {
-                const PAGE_SIZE: usize = 12;
-                for (page_idx, chunk) in customs.chunks(PAGE_SIZE).enumerate() {
-                    let from = page_idx * PAGE_SIZE + 1;
-                    let to = from + chunk.len() - 1;
-                    let page_title = tf(
-                        lang,
-                        "tray.breed_page",
-                        &[("from", from.to_string()), ("to", to.to_string())],
-                    );
-                    let page_menu = Submenu::new(app, page_title, true)?;
-                    for cat in chunk {
-                        let item = CheckMenuItem::with_id(
-                            app,
-                            format!("breed_id:{}", cat.id),
-                            format_tray_breed_label(lang, cat),
-                            true,
-                            cat.id == active_breed,
-                            None::<&str>,
-                        )?;
-                        handles.push((cat.id.clone(), item.clone()));
-                        page_menu.append(&item)?;
-                    }
-                    custom_submenu.append(&page_menu)?;
-                }
-            }
-            submenu.append(&custom_submenu)?;
-        }
-    }
-
-    Ok((submenu, handles))
-}
-
 pub fn sync_checkmarks(s: &AppSettings) {
     let handles = active_handles()
         .lock()
@@ -299,9 +150,6 @@ pub fn sync_checkmarks(s: &AppSettings) {
         let _ = h.obs_anchor_left.set_checked(s.obs_eye_anchor == "left");
         let _ = h.obs_anchor_right.set_checked(s.obs_eye_anchor == "right");
         let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
-        for (id, item) in &h.breed_items {
-            let _ = item.set_checked(id == &s.cat_breed);
-        }
         let _ = h.scale_25.set_checked((s.scale - 0.25).abs() < 0.015);
         let _ = h.scale_50.set_checked((s.scale - 0.50).abs() < 0.015);
         let _ = h.scale_75.set_checked((s.scale - 0.75).abs() < 0.015);
@@ -690,10 +538,6 @@ fn build_tray_menu(
         ],
     )?;
 
-    let hide_naiwa = initial.render_mode == "2d";
-    let (breed_menu, breed_items) =
-        build_breed_submenu(app, lang, &initial.cat_breed, hide_naiwa)?;
-
     let scale_25 = CheckMenuItem::with_id(app, "scale_25", t(lang, "tray.scale_25"), true, (initial.scale - 0.25).abs() < 0.015, None::<&str>)?;
     let scale_50 = CheckMenuItem::with_id(app, "scale_50", t(lang, "tray.scale_50"), true, (initial.scale - 0.50).abs() < 0.015, None::<&str>)?;
     let scale_75 = CheckMenuItem::with_id(app, "scale_75", t(lang, "tray.scale_75"), true, (initial.scale - 0.75).abs() < 0.015, None::<&str>)?;
@@ -802,69 +646,6 @@ fn build_tray_menu(
     #[cfg(windows)]
     let desktop_shortcut =
         MenuItem::with_id(app, "desktop_shortcut", t(lang, "tray.desktop_shortcut"), true, None::<&str>)?;
-    #[cfg(target_os = "macos")]
-    let mac_input_menu = {
-        let mac_reset_perms = MenuItem::with_id(
-            app,
-            "mac_reset_permissions",
-            t(lang, "tray.mac_reset_perms"),
-            true,
-            None::<&str>,
-        )?;
-        let mac_reconnect = MenuItem::with_id(
-            app,
-            "mac_reconnect_input",
-            t(lang, "tray.mac_reconnect"),
-            true,
-            None::<&str>,
-        )?;
-        let mac_diag = MenuItem::with_id(
-            app,
-            "mac_diagnose_input",
-            t(lang, "tray.mac_diag"),
-            true,
-            None::<&str>,
-        )?;
-        let mac_sep = PredefinedMenuItem::separator(app)?;
-        let mac_open_listen = MenuItem::with_id(
-            app,
-            "mac_open_input_monitoring",
-            t(lang, "tray.mac_open_listen"),
-            true,
-            None::<&str>,
-        )?;
-        let mac_open_ax = MenuItem::with_id(
-            app,
-            "mac_open_accessibility",
-            t(lang, "tray.mac_open_ax"),
-            true,
-            None::<&str>,
-        )?;
-        Submenu::with_items(
-            app,
-            t(lang, "tray.mac_input_menu"),
-            true,
-            &[
-                &mac_reset_perms,
-                &mac_reconnect,
-                &mac_diag,
-                &mac_sep,
-                &mac_open_listen,
-                &mac_open_ax,
-            ],
-        )?
-    };
-    let check_update = MenuItem::with_id(
-        app,
-        "check_update",
-        tf(
-            lang,
-            "tray.check_update",
-            &[("ver", crate::updater::CURRENT_VERSION.to_string())],
-        ),
-        true,
-        None::<&str>,
-    )?;
     let quit = MenuItem::with_id(app, "quit", t(lang, "tray.quit"), true, None::<&str>)?;
 
     // Consolidate appearance/scale/keyboard/tail/interaction toggles into one clean submenu
@@ -917,7 +698,6 @@ fn build_tray_menu(
             &fps_menu,
             &lang_menu,
             &display_menu,
-            &mac_input_menu,
             &sys_sep,
             &autostart,
             &mcp_toggle,
@@ -954,12 +734,10 @@ fn build_tray_menu(
             &pause_guard,
             &restart_as_admin,
             &sep1,
-            &breed_menu,
             &appearance_menu,
             &obs_menu,
             &system_menu,
             &sep2,
-            &check_update,
             &quit,
         ],
     )?;
@@ -975,12 +753,10 @@ fn build_tray_menu(
             &hover_fade_menu,
             &pause_guard,
             &sep1,
-            &breed_menu,
             &appearance_menu,
             &obs_menu,
             &system_menu,
             &sep2,
-            &check_update,
             &quit,
         ],
     )?;
@@ -1019,7 +795,6 @@ fn build_tray_menu(
         obs_anchor_left,
         obs_anchor_right,
         mcp_toggle,
-        breed_items,
         scale_25,
         scale_50,
         scale_75,
@@ -1274,12 +1049,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 sync_checkmarks(&s);
             }
         });
-
-        // Rebuild dynamic Pet Skin submenu whenever custom skins are added/updated/deleted via MCP.
-        let app_for_cats = app.clone();
-        app.listen("kuro-cats", move |_| {
-            refresh_tray_menu(&app_for_cats);
-        });
     }
 
     let mut builder = TrayIconBuilder::with_id("kuro-tray")
@@ -1366,10 +1135,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .on_menu_event(move |app, event| {
             let state = app.state::<AppState>();
             let id = event.id().as_ref();
-            if let Some(breed_id) = id.strip_prefix("breed_id:") {
-                apply_breed_and_save(app, breed_id);
-                return;
-            }
             match id {
                 "open_menu" => {
                     let handle = app.clone();
@@ -1627,7 +1392,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         sync_checkmarks(&updated);
                         let _ = app.emit("kuro-settings", updated);
                     }
-                    crate::updater::open_url_in_browser(&crate::obs::obs_url(port));
+                    crate::app_support::open_url_in_browser(&crate::obs::obs_url(port));
                 }
                 "live_capture_toggle" => {
                     let (prev_hide, updated) = {
@@ -1746,72 +1511,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 "lang_ar-EG" => apply_language_and_save(app, "ar-EG"),
                 "desktop_shortcut" => {
                     let _ = crate::config::create_desktop_shortcut();
-                }
-                #[cfg(target_os = "macos")]
-                "mac_reset_permissions" => {
-                    crate::input_hook::macos_hook::reset_and_request_macos_permissions();
-                }
-                #[cfg(target_os = "macos")]
-                "mac_reconnect_input" => {
-                    crate::input_hook::macos_hook::trigger_macos_reconnect();
-                }
-                #[cfg(target_os = "macos")]
-                "mac_diagnose_input" => {
-                    crate::input_hook::macos_hook::show_macos_diagnostics_dialog();
-                }
-                #[cfg(target_os = "macos")]
-                "mac_open_input_monitoring" => {
-                    crate::input_hook::macos_hook::open_macos_privacy_pane("input_monitoring");
-                }
-                #[cfg(target_os = "macos")]
-                "mac_open_accessibility" => {
-                    crate::input_hook::macos_hook::open_macos_privacy_pane("accessibility");
-                }
-                "check_update" => {
-                    let app_clone = app.clone();
-                    let lang = state.settings.lock().unwrap().language.clone();
-                    set_pet_visible(app, true);
-                    let _ = app_clone.emit(
-                        "kuro-update-status",
-                        crate::updater::UpdateProgressEvent {
-                            stage: "checking".to_string(),
-                            message: t(&lang, "toast.checking"),
-                            info: None,
-                        },
-                    );
-                    std::thread::spawn(move || match crate::updater::check_latest_update() {
-                        Ok(info) => {
-                            let (stage, msg) = if info.has_update {
-                                (
-                                    "available",
-                                    tf(&lang, "toast.available", &[("ver", info.latest_version.clone())]),
-                                )
-                            } else {
-                                (
-                                    "up_to_date",
-                                    tf(&lang, "toast.up_to_date", &[("ver", info.current_version.clone())]),
-                                )
-                            };
-                            let _ = app_clone.emit(
-                                "kuro-update-status",
-                                crate::updater::UpdateProgressEvent {
-                                    stage: stage.to_string(),
-                                    message: msg,
-                                    info: Some(info),
-                                },
-                            );
-                        }
-                        Err(err) => {
-                            let _ = app_clone.emit(
-                                "kuro-update-status",
-                                crate::updater::UpdateProgressEvent {
-                                    stage: "error".to_string(),
-                                    message: err,
-                                    info: None,
-                                },
-                            );
-                        }
-                    });
                 }
                 "reset_pos" => reset_window_position(app),
                 "quit" => {

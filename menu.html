@@ -3,13 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KuroCat Menu</title>
+    <title>当当小黑猫</title>
   </head>
   <body class="menu-window-body">
     <div id="context-menu" class="context-menu floating-side-menu tab-menu-layout scheme-a-menu">
+      <div class="quick-actions" id="quick-actions" role="group" aria-label="互动" dir="ltr">
+        <button type="button" id="quick-action-fishing" data-action="toggle-fishing" aria-pressed="false">
+          <span class="quick-action-icon" aria-hidden="true">🎣</span>
+          <span data-i18n="menu.tile_fishing_title">出海钓鱼</span>
+        </button>
+        <button type="button" id="quick-action-treat" data-action="feed-treat">
+          <span class="quick-action-icon" aria-hidden="true">🍖</span>
+          <span data-i18n="menu.tile_treat_title">喂猫条</span>
+        </button>
+        <button type="button" id="quick-action-piano" data-action="toggle-piano" aria-pressed="false">
+          <span class="quick-action-icon" aria-hidden="true">🎹</span>
+          <span data-i18n="menu.quick_piano">猫猫钢琴厅</span>
+        </button>
+        <button type="button" class="quick-action-settings" data-action="open-settings">
+          <span class="quick-action-icon" aria-hidden="true">⚙️</span>
+          <span data-i18n="menu.quick_settings">设置</span>
+        </button>
+      </div>
       <!-- Top Bar -->
       <div class="menu-header-row">
-        <div class="menu-header" id="menu-header">🐈‍⬛ KuroCat 小黑猫</div>
+        <div class="menu-header" id="menu-header">当当小黑猫</div>
         <div class="menu-header-actions">
           <button
             class="header-icon-btn hidden"
@@ -122,7 +140,7 @@
         <!-- Tab 1 (Default when Idle): Appearance (Built-in 8 + Imported Skins + Native & Plaza Accessories + Display/Size) -->
         <div class="tab-panel" data-tab-panel="appearance">
           <!-- Card 1: Built-in Characters & Inline Skin Import (2-click cat switching!) -->
-          <section class="menu-card" id="breed-card">
+          <section class="menu-card" id="breed-card" hidden>
             <div class="card-head breed-card-head">
               <button
                 class="breed-collapse-head"
@@ -497,7 +515,7 @@
           </section>
 
           <!-- Permanent Bottom Sticky Dock: Skin Plaza Studio & Unified Code Import (matches Interact tab!) -->
-          <div class="inline-wardrobe-strip" id="inline-wardrobe-strip">
+          <div class="inline-wardrobe-strip" id="inline-wardrobe-strip" hidden>
             <div class="inline-import-drawer hidden" id="inline-skin-import-drawer">
               <div class="inline-import-row">
                 <input
@@ -1003,34 +1021,12 @@
                 <span class="inline-skills-label" data-i18n="menu.section_skills">✨ 互动技能</span>
                 <span class="breed-count-badge" id="inline-skills-count">0</span>
               </span>
-              <span class="inline-skills-head-actions">
-                <button
-                  type="button"
-                  class="inline-skills-update-all-btn hidden"
-                  id="btn-inline-skills-update-all"
-                  data-i18n-title="menu.skill_update_all_title"
-                  title="一键更新全部可升级技能"
-                ></button>
-                <button
-                  type="button"
-                  class="inline-skills-refresh-btn"
-                  id="btn-inline-skills-check-updates"
-                  data-i18n-title="menu.skill_check_updates_title"
-                  title="检查技能更新"
-                  aria-label="检查技能更新"
-                >
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-                    <polyline points="21 3 21 9 15 9"></polyline>
-                  </svg>
-                </button>
-              </span>
             </div>
             <div class="interact-mode-grid inline-skills-grid" id="inline-skills-list"></div>
           </section>
 
           <!-- Permanent Bottom Sticky Dock: Skills Plaza & Code Import -->
-          <div class="inline-wardrobe-strip inline-skills-strip" id="inline-skills-strip">
+          <div class="inline-wardrobe-strip inline-skills-strip" id="inline-skills-strip" hidden>
             <div class="inline-import-drawer hidden" id="inline-skill-import-drawer">
               <div class="inline-import-row">
                 <input
@@ -1074,20 +1070,20 @@
 
         <!-- Tab 3: System (Plan A — 3 Clean Groups + Unified Mutually-Exclusive Accordion) -->
         <div class="tab-panel hidden" data-tab-panel="system">
-          <!-- On-demand macOS / Wayland Input Diagnostics ONLY (Windows uses header shield + footer pill) -->
+          <!-- Wayland input access (Windows uses header shield + footer pill) -->
           <div class="sys-admin-banner hidden" id="sys-admin-banner">
             <button
               class="sub-action-btn admin-restart-btn hidden"
-              data-action="mac-input-diag"
-              id="btn-mac-input-diag"
+              data-action="wayland-input-hint"
+              id="btn-wayland-input-hint"
               type="button"
-              data-i18n-title="menu.mac_input_diag"
-              title="输入监控诊断（修复按键无响应）"
+              data-i18n-title="menu.wayland_input_hint"
+              title="授权 Wayland 输入访问"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"></path>
               </svg>
-              <span id="mac-input-diag-label" data-i18n="menu.mac_input_diag">输入监控诊断（修复按键无响应）</span>
+              <span id="wayland-input-hint-label" data-i18n="menu.wayland_input_hint">授权 Wayland 输入访问</span>
             </button>
           </div>
 
@@ -1759,18 +1755,6 @@
           </svg>
           <span id="footer-admin-label" data-i18n="menu.admin_pill">捕获游戏</span>
         </button>
-        <button class="footer-btn footer-update-btn" data-action="check-update" id="btn-check-update" type="button">
-          <span id="update-hint">检查更新 v5.2.0</span>
-        </button>
-        <button
-          class="footer-btn footer-changelog-btn hidden"
-          data-action="open-update-changelog"
-          id="btn-update-changelog"
-          type="button"
-          data-i18n-title="toast.changelog_title"
-          title="查看完整更新日志"
-          aria-label="查看完整更新日志"
-        >↗</button>
         <button class="footer-btn danger" data-action="quit" data-i18n="menu.quit" type="button">退出</button>
       </div>
     </div>

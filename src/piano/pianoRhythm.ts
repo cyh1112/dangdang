@@ -6,7 +6,7 @@ import type { ClassicalPianoPerformance, ClassicalPiece, ScoreNote } from './pia
 // Modes:
 //  - 4K / 6K 星河瀑布 (Default 4K · Deemo style):
 //      3D-perspective vertical highway with dual-color left/right hand lanes
-//      (Ice-Blue L: D/F vs Champagne-Gold R: J/K).
+//      (Default 4K: ice-blue H/J and champagne-gold K/L).
 //  - 2K 蓝金卷轴 (Muse Dash / Taiko style):
 //      Horizontal 5-line glowing musical staff docked below the unobstructed 3D
 //      grand piano! Constant-speed right-to-left reading, pure 2-color reflex.
@@ -17,7 +17,7 @@ import type { ClassicalPianoPerformance, ClassicalPiece, ScoreNote } from './pia
 // =============================================================================
 
 export type RhythmLaneCount = 2 | 4 | 6;
-export type RhythmKeymap = 'dfjk' | 'qwer' | 'wasd';
+export type RhythmKeymap = 'hjkl' | 'dfjk' | 'qwer' | 'wasd';
 export type RhythmDifficulty = 'easy' | 'halfbeat' | 'normal' | 'master';
 export type RhythmClipMode = 'highlight' | 'full';
 export type RhythmJudgeKind = 'PERFECT' | 'GREAT' | 'GOOD' | 'MISS';
@@ -148,8 +148,8 @@ interface HitRing {
   color: string;
 }
 
-const LANE_KEY_CODES_4K_DFJK = ['KeyD', 'KeyF', 'KeyJ', 'KeyK'] as const;
-const LANE_KEY_LABELS_4K_DFJK = ['D', 'F', 'J', 'K'] as const;
+const LANE_KEY_CODES_4K_HJKL = ['KeyH', 'KeyJ', 'KeyK', 'KeyL'] as const;
+const LANE_KEY_LABELS_4K_HJKL = ['H', 'J', 'K', 'L'] as const;
 const LANE_KEY_CODES_4K_QWER = ['KeyQ', 'KeyW', 'KeyE', 'KeyR'] as const;
 const LANE_KEY_LABELS_4K_QWER = ['Q', 'W', 'E', 'R'] as const;
 const LANE_KEY_LABELS_4K_WASD = ['← A', '↓ S', '↑ W', '→ D'] as const;
@@ -160,7 +160,12 @@ const LEAD_IN_SEC = 1.65;
 /** Minimum judged notes before an unfinished run is worth recording in 「历史战绩」. */
 const ABANDON_MIN_JUDGED = 8;
 
-export function getLaneKeyLabels(lanes: RhythmLaneCount, keymap: RhythmKeymap = 'dfjk'): readonly string[] {
+function resolveKeymapForLanes(keymap: RhythmKeymap, lanes: RhythmLaneCount): RhythmKeymap {
+  if (keymap === 'qwer' || keymap === 'wasd') return keymap;
+  return lanes === 2 ? 'dfjk' : 'hjkl';
+}
+
+export function getLaneKeyLabels(lanes: RhythmLaneCount, keymap: RhythmKeymap = 'hjkl'): readonly string[] {
   if (lanes === 6) return LANE_KEY_LABELS_6K;
   if (lanes === 2) {
     if (keymap === 'qwer') return ['Q/W', 'E/R'] as const;
@@ -169,7 +174,7 @@ export function getLaneKeyLabels(lanes: RhythmLaneCount, keymap: RhythmKeymap = 
   }
   if (keymap === 'qwer') return LANE_KEY_LABELS_4K_QWER;
   if (keymap === 'wasd') return LANE_KEY_LABELS_4K_WASD;
-  return LANE_KEY_LABELS_4K_DFJK;
+  return LANE_KEY_LABELS_4K_HJKL;
 }
 
 export function get2KOrbKeys(keymap: RhythmKeymap): { left: readonly [string, string]; right: readonly [string, string] } {
@@ -181,7 +186,7 @@ export function get2KOrbKeys(keymap: RhythmKeymap): { left: readonly [string, st
 export function getKeymapLabel(keymap: RhythmKeymap): string {
   if (keymap === 'qwer') return '🤚 单手 QWER';
   if (keymap === 'wasd') return '🎮 WASD/方向';
-  return '⌨️ 双手 DFJK';
+  return keymap === 'dfjk' ? '⌨️ 双手 DFJK' : '⌨️ HJKL';
 }
 
 export function getModeShortLabel(lanes: RhythmLaneCount): string {
@@ -241,7 +246,7 @@ function keyCodeToLane(code: string, lanes: RhythmLaneCount, keymap: RhythmKeyma
     return -1;
   }
   const codes: readonly string[] =
-    lanes === 6 ? LANE_KEY_CODES_6K : keymap === 'qwer' ? LANE_KEY_CODES_4K_QWER : LANE_KEY_CODES_4K_DFJK;
+    lanes === 6 ? LANE_KEY_CODES_6K : keymap === 'qwer' ? LANE_KEY_CODES_4K_QWER : LANE_KEY_CODES_4K_HJKL;
   return codes.indexOf(code);
 }
 
@@ -1097,9 +1102,9 @@ export class PianoRhythmEngine {
   private active = false;
   private paused = false;
   private finished = false;
-  // Default to 4K Easy Starlight Waterfall (🌸 轻松 · 4K 星河瀑布 · DFJK) with smart Highlight slicing
+  // Default to 4K Easy Starlight Waterfall with HJKL and Highlight slicing.
   private laneCount: RhythmLaneCount = 4;
-  private keymap: RhythmKeymap = 'dfjk';
+  private keymap: RhythmKeymap;
   private difficulty: RhythmDifficulty = 'easy';
   private clipMode: RhythmClipMode = 'highlight';
   private speedMult = 1.0;
@@ -1162,9 +1167,7 @@ export class PianoRhythmEngine {
     if (options?.difficulty) {
       this.difficulty = options.difficulty;
     }
-    if (options?.keymap) {
-      this.keymap = options.keymap;
-    }
+    this.keymap = resolveKeymapForLanes(options?.keymap ?? 'hjkl', this.laneCount);
     if (options?.clipMode === 'highlight' || options?.clipMode === 'full') {
       this.clipMode = options.clipMode;
     }
@@ -1251,17 +1254,18 @@ export class PianoRhythmEngine {
   }
 
   public setKeymap(keymap: RhythmKeymap): void {
-    if (this.keymap === keymap) return;
-    this.keymap = keymap;
+    const next = resolveKeymapForLanes(keymap, this.laneCount);
+    if (this.keymap === next) return;
+    this.keymap = next;
     // Clear held key states safely on live keymap swap so no key sticks
     this.resetLaneArrays();
     this.emitSnapshot(true);
   }
 
   public toggleKeymap(): RhythmKeymap {
-    const next: RhythmKeymap = this.keymap === 'dfjk' ? 'qwer' : this.keymap === 'qwer' ? 'wasd' : 'dfjk';
+    const next = this.keymap === 'qwer' ? 'wasd' : this.keymap === 'wasd' ? 'hjkl' : 'qwer';
     this.setKeymap(next);
-    return next;
+    return this.keymap;
   }
 
   public getSpeedMult(): number {
@@ -1275,6 +1279,7 @@ export class PianoRhythmEngine {
   public setLaneCount(lanes: RhythmLaneCount): void {
     if (this.laneCount === lanes) return;
     this.laneCount = lanes;
+    this.keymap = resolveKeymapForLanes(this.keymap, lanes);
     this.resetLaneArrays();
     if (this.active) {
       this.loadPiece(this.activePiece ?? this.perf.piece, true);

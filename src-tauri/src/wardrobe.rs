@@ -1563,7 +1563,7 @@ pub fn import_skin_package(
         dimensions,
         preferred_mode,
         skin: saved_cat,
-        accessories: compact_acc.clone(),
+        accessories: compact_acc,
         has_custom_parts_2d,
         has_custom_parts_3d,
         has_sprite_2d,
@@ -1602,13 +1602,6 @@ pub fn import_skin_package(
     // Extract any worn plaza accessories from this skin into `imported_accessories` (scoped to 2D/3D)
     extract_accessories_into_wardrobe(state, &clean_id, &entry.preferred_mode, &raw_acc, now);
 
-    state.active_accessories = compact_acc;
-    state.active_asset_skin_id = if has_assets {
-        Some(clean_id.clone())
-    } else {
-        None
-    };
-
     save_wardrobe_state(state)?;
     Ok(ImportSkinResult {
         skin: entry,
@@ -1616,17 +1609,11 @@ pub fn import_skin_package(
     })
 }
 
-/// Scans `%APPDATA%\kuro-cat-pet\dropin-packs\*.json` on startup, atomically imports any pending
-/// local skin packages via `import_skin_package`, optionally activates them on first import,
-/// and marks each file `.imported` so user preferences are never overridden on later launches.
-/// Returns `true` if `settings` was modified and should be persisted to disk.
-pub fn ingest_dropin_packs(
-    state: &mut WardrobeState,
-    settings: &mut config::AppSettings,
-) -> bool {
+/// Adds local skin packages to the wardrobe library and marks each file as imported.
+pub fn ingest_dropin_packs(state: &mut WardrobeState) {
     let dir = dropin_packs_dir();
     let Ok(read_dir) = fs::read_dir(&dir) else {
-        return false;
+        return;
     };
     let mut files: Vec<PathBuf> = read_dir
         .flatten()
@@ -1641,7 +1628,6 @@ pub fn ingest_dropin_packs(
         .collect();
     files.sort();
 
-    let mut settings_changed = false;
     for path in files {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
@@ -1655,34 +1641,8 @@ pub fn ingest_dropin_packs(
         if obj.get("kind").and_then(|v| v.as_str()) != Some("kurocat_skin_package") {
             continue;
         }
-        let activate_on_import = obj
-            .get("activateOnImport")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let pref_kb_layout = obj
-            .get("preferredKeyboardLayout")
-            .and_then(|v| v.as_str())
-            .map(config::normalize_keyboard_layout);
-        let pref_kb_orient = obj
-            .get("preferredKeyboardOrientation")
-            .and_then(|v| v.as_str())
-            .map(config::normalize_keyboard_orientation);
-
         match import_skin_package(state, payload) {
-            Ok(imported) => {
-                if activate_on_import {
-                    settings.cat_breed = imported.skin.id.clone();
-                    if imported.skin.preferred_mode == "2d" || imported.skin.preferred_mode == "3d" {
-                        settings.render_mode = imported.skin.preferred_mode.clone();
-                    }
-                    if let Some(layout) = pref_kb_layout {
-                        settings.keyboard_layout = layout;
-                    }
-                    if let Some(orient) = pref_kb_orient {
-                        settings.keyboard_orientation = orient;
-                    }
-                    settings_changed = true;
-                }
+            Ok(_) => {
                 let done_name = format!(
                     "{}.imported",
                     path.file_name()
@@ -1700,7 +1660,6 @@ pub fn ingest_dropin_packs(
             }
         }
     }
-    settings_changed
 }
 
 fn extract_accessories_into_wardrobe(

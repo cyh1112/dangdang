@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  BLACK_CAT_EYES,
   isNonCatBreedId,
   resolveCatContour,
   type CatContourResolved,
@@ -517,8 +518,8 @@ function createEyeShaderMaterial(side: -1 | 1): THREE.ShaderMaterial {
       uSide: { value: side },
       uScale: { value: new THREE.Vector2(0.156 / EYE_MAX_RX, 0.136 / EYE_MAX_RY) },
       uTilt: { value: side * -0.09 },
-      uEyeTop: { value: new THREE.Color('#d7f346') },
-      uEyeBottom: { value: new THREE.Color('#bde62c') },
+      uEyeTop: { value: new THREE.Color(BLACK_CAT_EYES.top) },
+      uEyeBottom: { value: new THREE.Color(BLACK_CAT_EYES.bottom) },
       uPupilCol: { value: new THREE.Color('#0c0d0f') },
       uLashCol: { value: new THREE.Color('#0b0c10') },
       uPupilCenter: { value: new THREE.Vector2(0, 0) },
@@ -1510,14 +1511,14 @@ export class KuroCatEngine3D {
   private readonly pawMat: THREE.ShaderMaterial;
   private readonly toeMat = new THREE.MeshBasicMaterial({ color: '#343640', depthTest: true });
   private readonly lidArcMat = new THREE.MeshBasicMaterial({
-    color: '#d4f044',
+    color: BLACK_CAT_EYES.flat,
     depthTest: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
   private readonly squintMat = new THREE.MeshBasicMaterial({
-    color: '#d4f044',
+    color: BLACK_CAT_EYES.flat,
     depthTest: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
@@ -2019,7 +2020,7 @@ export class KuroCatEngine3D {
       id: 'black',
       name: '小黑猫',
       furColor: '#141314',
-      eyeColorTop: '#d4f044',
+      eyeColorTop: BLACK_CAT_EYES.flat,
     },
   };
   private treatActive = false;
@@ -2077,7 +2078,15 @@ export class KuroCatEngine3D {
     this.wakeRendering();
   };
 
-  constructor(canvas: HTMLCanvasElement, options?: { embedded?: boolean; stageHost?: HandoverStageHost }) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    options?: {
+      embedded?: boolean;
+      stageHost?: HandoverStageHost;
+      keyboardVisible?: boolean;
+      mousePropVisible?: boolean;
+    },
+  ) {
     this.canvas = canvas;
     this.embedded = Boolean(options?.embedded);
     if (!this.embedded && options?.stageHost) {
@@ -2104,7 +2113,7 @@ export class KuroCatEngine3D {
     this.renderer.localClippingEnabled = true;
 
     this.camera = new THREE.PerspectiveCamera(22, 1.35, 0.1, 100);
-    this.desk = new KeyboardAndMouse3D(this.scene);
+    this.desk = new KeyboardAndMouse3D(this.scene, options);
     this.desk.setGamepadHome(this.homePos.x, this.homePos.z + 0.98);
     this.nightLamp = new NightLamp3D(this.scene);
     this.pawMat = this.furSystem.createMaterial('PAW');
@@ -5909,7 +5918,7 @@ export class KuroCatEngine3D {
   }
 
   public triggerTailPatDemo(): void {
-    if (this.privacyMode) return;
+    if (!this.desk.keyboardVisible || this.privacyMode) return;
     this.wake('gentle');
     this.wakeAt = -100;
     this.isCross = false;
@@ -6597,7 +6606,7 @@ export class KuroCatEngine3D {
   }
 
   public onKeyDown(vk: number, repeat = false, fromDirectClick = false, synthetic = false): void {
-    if (this.externalRenderHook) return;
+    if (!this.desk.keyboardVisible || this.externalRenderHook) return;
     if (this.privacyMode) {
       if (!repeat && !synthetic) {
         this.sSquash.kick(0.25 * this.getSmallStageAtten());
@@ -8039,6 +8048,7 @@ export class KuroCatEngine3D {
 
   private isMousing(): boolean {
     return (
+      this.desk.hasDeskPointer &&
       !this.privacyMode &&
       !this.asleep &&
       (this.leftMouseDown ||

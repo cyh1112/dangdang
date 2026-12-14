@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "KuroCat",
+  "productName": "当当",
   "version": "5.2.4",
   "identifier": "com.kurocat.pet",
   "build": {
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "KuroCat",
+        "title": "当当小黑猫",
         "width": 420,
         "height": 440,
         "resizable": false,

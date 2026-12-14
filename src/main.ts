@@ -239,51 +239,7 @@ interface KuroWindowDispatchBridge extends Window {
   __kuroDispatchGamepad?: (payload: GamepadPayload | null | undefined) => void;
 }
 
-interface UpdateInfo {
-  currentVersion: string;
-  latestVersion: string;
-  hasUpdate: boolean;
-  releaseUrl: string;
-  changelogUrl?: string;
-  assetName: string | null;
-  downloadUrl: string | null;
-  assetSha256: string | null;
-  assetSize: number | null;
-  installKind: string;
-  notesSummary: string;
-  releaseNotes?: string[];
-}
-
-interface UpdateProgressEvent {
-  stage: string;
-  message: string;
-  info: UpdateInfo | null;
-}
-
-const DISMISSED_UPDATE_STORAGE_KEY = 'kurocat_dismissed_update_version';
-
-function loadDismissedVersion(): string | null {
-  try {
-    const saved = window.localStorage.getItem(DISMISSED_UPDATE_STORAGE_KEY);
-    return saved && saved.trim() ? saved.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveDismissedVersion(version: string): void {
-  try {
-    window.localStorage.setItem(DISMISSED_UPDATE_STORAGE_KEY, version);
-  } catch {
-    // Ignore storage quota/sandbox errors
-  }
-}
-
-let appVersion = '5.2.0';
-let latestUpdateInfo: UpdateInfo | null = null;
-let updateBusy = false;
-let dismissedVersion: string | null = loadDismissedVersion();
-let currentToastKind: 'update' | 'admin' | 'wayland' | 'transient' | null = null;
+let currentToastKind: 'admin' | 'wayland' | 'transient' | null = null;
 let toastAutoHideTimer: number | null = null;
 const ADMIN_HINT_DISMISSED_KEY = 'kurocat_admin_game_hint_dismissed';
 const WAYLAND_HINT_DISMISSED_KEY = 'kurocat_wayland_input_hint_dismissed';
@@ -363,6 +319,7 @@ let settings: AppSettings = {
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
 
+const desktopPropVisibility = isMacPlatform() ? { keyboardVisible: false, mousePropVisible: false } : undefined;
 const canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
 let canvas3d = document.getElementById('pet-canvas-3d') as HTMLCanvasElement;
 let canvas3dMouseDownListener: ((e: MouseEvent) => void) | null = null;
@@ -381,16 +338,11 @@ let opacityValueEl: HTMLButtonElement | null = null;
 let volumeSliderEl: HTMLInputElement | null = null;
 let volumeValueEl: HTMLButtonElement | null = null;
 let btnVolumeMuteEl: HTMLButtonElement | null = null;
-const updateToastEl = document.getElementById('update-toast') as HTMLDivElement;
-const updateToastTextEl = document.getElementById('update-toast-text') as HTMLSpanElement;
-const updateToastDrawerEl = document.getElementById('update-toast-drawer') as HTMLDivElement | null;
-const updateToastNotesEl = document.getElementById('update-toast-notes') as HTMLUListElement | null;
-const btnToastInstallEl = document.getElementById('btn-toast-install') as HTMLButtonElement;
-const btnToastDetailsEl = document.getElementById('btn-toast-details') as HTMLButtonElement | null;
-const btnToastChangelogLinkEl = document.getElementById('btn-toast-changelog-link') as HTMLButtonElement | null;
-const btnToastUnlockEl = document.getElementById('btn-toast-unlock') as HTMLButtonElement;
+const notificationToastEl = document.getElementById('notification-toast') as HTMLDivElement;
+const notificationToastTextEl = document.getElementById('notification-toast-text') as HTMLSpanElement;
+const btnUnlockPetEl = document.getElementById('btn-unlock-pet') as HTMLButtonElement;
+let lastUnlockHitRect = '';
 const btnToastAdminEl = document.getElementById('btn-toast-admin') as HTMLButtonElement | null;
-const btnToastOpenEl = document.getElementById('btn-toast-open') as HTMLButtonElement;
 const btnToastCloseEl = document.getElementById('btn-toast-close') as HTMLButtonElement;
 const tailPickerBarEl = document.getElementById('tail-picker-bar') as HTMLDivElement;
 const tailPickerTitleEl = document.getElementById('tail-picker-title') as HTMLSpanElement;
@@ -976,7 +928,7 @@ function createDualTrackDevTools() {
     const els: HTMLElement[] = [];
     document
       .querySelectorAll<HTMLElement>(
-        '#agent-bubble > .agent-bubble, #skill-bubble-lane > *, #companion-bubble:not(.hidden), #santa-hat-bubble:not(.hidden), #update-toast:not(.hidden), #skill-dock:not(.hidden) .skill-dock-tray',
+        '#agent-bubble > .agent-bubble, #skill-bubble-lane > *, #companion-bubble:not(.hidden), #santa-hat-bubble:not(.hidden), #notification-toast:not(.hidden), #skill-dock:not(.hidden) .skill-dock-tray',
       )
       .forEach((el) => {
         if (el.offsetParent !== null && el.offsetWidth > 0 && el.offsetHeight > 0) {
@@ -1404,7 +1356,7 @@ function syncTopInteractiveBannerState(): void {
   syncNightLampHitRectToBackend();
   syncCompanionGiftHitRectToBackend();
   const toastOpen = Boolean(
-    !privacyActive && updateToastEl && !updateToastEl.classList.contains('hidden'),
+    !privacyActive && notificationToastEl && !notificationToastEl.classList.contains('hidden'),
   );
   const santaBubbleOpen = Boolean(
     !privacyActive && santaHatBubbleEl && !santaHatBubbleEl.classList.contains('hidden'),
@@ -1421,19 +1373,19 @@ function syncTopInteractiveBannerState(): void {
   if (toastOpen) {
     requestAnimationFrame(() => {
       const stillOpen = Boolean(
-        !privacyActive && updateToastEl && !updateToastEl.classList.contains('hidden'),
+        !privacyActive && notificationToastEl && !notificationToastEl.classList.contains('hidden'),
       );
       if (!stillOpen) {
-        void invoke('set_update_banner_open', { open: false, heightLog: 54 }).catch(() => {});
+        void invoke('set_notification_banner_open', { open: false, heightLog: 54 }).catch(() => {});
         return;
       }
-      const rect = updateToastEl.getBoundingClientRect();
+      const rect = notificationToastEl.getBoundingClientRect();
       const rawH = Math.ceil(rect.bottom - appliedBubbleHeadroomLog + 8);
       const heightLog = Math.max(54, Math.min(240, Number.isFinite(rawH) ? rawH : 54));
-      void invoke('set_update_banner_open', { open: true, heightLog }).catch(() => {});
+      void invoke('set_notification_banner_open', { open: true, heightLog }).catch(() => {});
     });
   } else {
-    void invoke('set_update_banner_open', { open: false, heightLog: 54 }).catch(() => {});
+    void invoke('set_notification_banner_open', { open: false, heightLog: 54 }).catch(() => {});
   }
   void invoke('set_headroom_banner_open', {
     open:
@@ -3501,8 +3453,18 @@ function stopPianoDesktop(): void {
   requestAnimationFrame(() => syncWin7OverlayFn?.(false));
 }
 
+let pianoRhythmFocusUpdate = Promise.resolve();
+
+function setPianoRhythmKeyboardFocus(enabled: boolean): void {
+  pianoRhythmFocusUpdate = pianoRhythmFocusUpdate
+    .then(() => invoke('set_piano_rhythm_keyboard_focus', { enabled }))
+    .then(() => undefined)
+    .catch((error) => console.warn('[KuroCat-Piano] unable to change keyboard focus:', error));
+}
+
 function buildPianoCallbacks(): DesktopPianoCallbacks {
   return {
+    setRhythmKeyboardFocus: isTauriRuntime && isMacPlatform() ? setPianoRhythmKeyboardFocus : undefined,
     onExitRequested: () => stopPianoDesktop(),
     onDragWindowRequested: () => requestFishingWindowDrag?.(),
     isSoundMuted: () => Boolean(settings.soundMuted),
@@ -4066,7 +4028,7 @@ function applyAgentBubbleStackPosition(): {
     !privacyActive && santaHatBubbleEl && !santaHatBubbleEl.classList.contains('hidden'),
   );
   const toastVisible = Boolean(
-    !privacyActive && updateToastEl && !updateToastEl.classList.contains('hidden'),
+    !privacyActive && notificationToastEl && !notificationToastEl.classList.contains('hidden'),
   );
   const visible = agentVisible || skillVisible || companionVisible || santaVisible || toastVisible;
 
@@ -4092,7 +4054,7 @@ function applyAgentBubbleStackPosition(): {
 
   // In Piano Rhythm Mode, lift `#piano-top-bar` + `.kc-piano-rhythm-bar` COMPLETELY ABOVE `#pet-stage`
   // into KuroCat's native upward headroom apron so the two bars NEVER cover the cat's ears or head!
-  // Any visible `#overhead-stack` (Antigravity thinking bubble, update toast) then stacks cleanly above `#piano-top-bar`.
+  // Any visible `#overhead-stack` (Antigravity thinking bubble, notification toast) then stacks cleanly above `#piano-top-bar`.
   const pianoBarVisible = Boolean(
     pianoModeActive && pianoTopBarEl && !pianoTopBarEl.classList.contains('hidden'),
   );
@@ -5066,7 +5028,7 @@ function ensureEngine2D(): Promise<KuroCatEngine | null> {
   loading2dPromise = import('./catEngine')
     .then(({ KuroCatEngine }) => {
       if (engine) return engine;
-      const created = new KuroCatEngine(canvas);
+      const created = new KuroCatEngine(canvas, desktopPropVisibility);
       created.onDeepSleep = () => {
         pruneUnusedWardrobeAssets();
         void invoke('trim_idle_memory').catch(() => {});
@@ -5291,7 +5253,11 @@ function activateRenderEngine(): void {
           canvas3d.width = initW;
           canvas3d.height = initH;
         }
-        const created = new KuroCatEngine3D(canvas3d, { embedded: false, stageHost });
+        const created = new KuroCatEngine3D(canvas3d, {
+          embedded: false,
+          stageHost,
+          ...desktopPropVisibility,
+        });
         if (created.isContextLost()) {
           created.dispose();
           replaceCanvas3d();
@@ -5396,16 +5362,6 @@ function formatBreedPillLabel(cat: CatSkinConfig): string {
     return displayName.startsWith(cat.emoji) ? displayName : `${cat.emoji} ${displayName}`;
   }
   return `🐱 ${displayName}`;
-}
-
-function formatHeaderCatName(cat: CatSkinConfig): string {
-  const emoji = cat.emoji || '🐱';
-  const displayName = localizeBreedName(cat.id, cat.name, cat.builtin);
-  const bareName =
-    cat.emoji && displayName.startsWith(cat.emoji)
-      ? displayName.slice(cat.emoji.length).trimStart()
-      : displayName;
-  return `${emoji} KuroCat ${bareName}`;
 }
 
 function renderBreedPills(): void {
@@ -5561,6 +5517,7 @@ let adminStatus: { supported: boolean; elevated: boolean } = { supported: false,
 function syncMenuUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
+  syncUnlockControl();
   btnSantaHatBubbleCloseEl?.setAttribute('aria-label', t('knitting.close_title'));
   syncSantaHatBubbleUI();
   engine3d?.syncPrivacyLabel();
@@ -5794,14 +5751,9 @@ function syncMenuUI(): void {
 
     const headerEl = document.getElementById('menu-header');
     if (headerEl && activeCat) {
-      headerEl.textContent = formatHeaderCatName(activeCat);
       headerEl.style.color = activeCat.accentColor || '#c8f538';
     }
 
-    const updateLabelEl = document.getElementById('update-btn-label');
-    if (updateLabelEl) {
-      updateLabelEl.textContent = t('menu.check_update', { ver: appVersion }).replace(/\s*v[\d.]+$/i, '');
-    }
   }
 
   const fpsCapNum = settings.fpsCap === 30 ? 30 : settings.fpsCap === 60 ? 60 : 0;
@@ -5972,7 +5924,7 @@ function openContextMenu(clientX: number, clientY: number): void {
   if (treatModeActive) {
     cleanupTreatModeDesktop(true);
   }
-  // Always pop the dedicated non-overlapping side menu window beside the cat so it NEVER blocks the pet!
+  // Reuse the native side-menu window with its compact right-click layout.
   if (menuEl && !menuEl.classList.contains('hidden')) {
     menuEl.classList.add('hidden');
     syncWindowInteractiveState();
@@ -5983,7 +5935,7 @@ function openContextMenu(clientX: number, clientY: number): void {
     : null;
   broadcastCafeState();
   broadcastPianoState();
-  void invoke('open_context_menu', visualBounds ? { visualBounds } : {}).catch(() => {
+  void invoke('open_context_menu', { quickActions: true, visualBounds }).catch(() => {
     // Defensive fallback to inline menu if side-window creation ever fails on an unsupported WM
     void ensureInlineContextMenuMounted().then((el) => {
       if (!el) return;
@@ -6180,24 +6132,27 @@ async function createDesktopShortcut(): Promise<void> {
   }
 }
 
-function setUpdateHint(text: string, mode: 'default' | 'ready' | 'error' = 'default'): void {
-  const hint = document.getElementById('update-hint');
-  if (!hint) return;
-  hint.textContent = text;
-  hint.classList.remove('update-ready', 'update-error');
-  if (mode === 'ready') hint.classList.add('update-ready');
-  else if (mode === 'error') hint.classList.add('update-error');
-}
+function syncUnlockControl(): void {
+  btnUnlockPetEl.classList.toggle('hidden', !settings.clickThroughLocked);
+  btnUnlockPetEl.title = t(isMacPlatform() ? 'toast.locked_macos' : 'toast.locked_windows');
+  if (!isTauriRuntime) return;
 
-function formatAvailableUpdateText(ver: string): string {
-  return window.innerWidth < 250 ? `⬆ v${ver}` : `✨ ${t('toast.available', { ver })}`;
-}
-
-function formatLockedToastText(_startup = false): string {
-  if (window.innerWidth < 260) {
-    return '🔒';
-  }
-  return isMacPlatform() ? `🔒 ${t('toast.locked_macos')}` : `🔒 ${t('toast.locked_windows')}`;
+  const { left, top, right, bottom, width, height } = btnUnlockPetEl.getBoundingClientRect();
+  const rect = width > 0 && height > 0 && window.innerWidth > 0 && window.innerHeight > 0
+    ? [
+        left / window.innerWidth,
+        top / window.innerHeight,
+        right / window.innerWidth,
+        bottom / window.innerHeight,
+      ]
+    : null;
+  const signature = JSON.stringify(rect);
+  if (signature === lastUnlockHitRect) return;
+  lastUnlockHitRect = signature;
+  void invoke('set_unlock_hit_rect', { rect }).catch(() => {
+    if (lastUnlockHitRect === signature) lastUnlockHitRect = '';
+  });
+  syncWin7OverlayFn?.(false);
 }
 
 function formatAdminGameToastText(): string {
@@ -6254,7 +6209,7 @@ async function grantWaylandInputAccess(): Promise<void> {
   }
   if (btnToastAdminEl) btnToastAdminEl.disabled = false;
   if (granted) {
-    showUpdateToast(t('toast.wayland_grant_ok'), { autoHideMs: 6000, kind: 'transient' });
+    showToast(t('toast.wayland_grant_ok'), { autoHideMs: 6000, kind: 'transient' });
     return;
   }
   try {
@@ -6262,7 +6217,7 @@ async function grantWaylandInputAccess(): Promise<void> {
   } catch {
     // clipboard unavailable: the toast still spells out what to do
   }
-  showUpdateToast(`${t('toast.wayland_grant_denied')}: ${WAYLAND_INPUT_FIX_CMD}`, {
+  showToast(`${t('toast.wayland_grant_denied')}: ${WAYLAND_INPUT_FIX_CMD}`, {
     autoHideMs: 6500,
     kind: 'transient',
   });
@@ -6272,138 +6227,39 @@ async function copyTextToClipboard(text: string): Promise<void> {
   await copyPlainTextToClipboard(text);
 }
 
-function getUpdateNotesList(info: UpdateInfo | null): string[] {
-  if (!info) return [];
-  if (Array.isArray(info.releaseNotes) && info.releaseNotes.length > 0) {
-    return info.releaseNotes.filter((line) => typeof line === 'string' && line.trim().length > 0).slice(0, 4);
-  }
-  const summary = (info.notesSummary || '').trim();
-  return summary ? [summary] : [];
-}
+let toastCloseBound = false;
 
-let updateToastDetailsExpanded = false;
-let updateToastHasNotes = false;
-
-let updateToastDomBound = false;
-
-function openUpdateChangelogUrl(): void {
-  const url =
-    latestUpdateInfo?.changelogUrl ||
-    latestUpdateInfo?.releaseUrl ||
-    'https://github.com/qianyiai/KuroCat/releases/latest';
-  if (isTauriRuntime) {
-    void invoke('open_release_page', { url });
-  } else {
-    window.open(url, '_blank', 'noopener');
-  }
-}
-
-function bindUpdateToastDetailsAndCloseListeners(): void {
-  if (updateToastDomBound) return;
-  updateToastDomBound = true;
-  btnToastDetailsEl?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setUpdateToastDetailsExpanded(!updateToastDetailsExpanded);
-  });
-  btnToastChangelogLinkEl?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openUpdateChangelogUrl();
-  });
+function bindToastCloseListener(): void {
+  if (toastCloseBound) return;
+  toastCloseBound = true;
   btnToastCloseEl.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (currentToastKind === 'update' && latestUpdateInfo?.hasUpdate) {
-      dismissedVersion = latestUpdateInfo.latestVersion;
-      saveDismissedVersion(latestUpdateInfo.latestVersion);
-      hideUpdateToast(false);
-    } else if (currentToastKind === 'admin') {
-      saveAdminHintDismissed();
-      hideUpdateToast(true);
-    } else if (currentToastKind === 'wayland') {
-      saveWaylandHintDismissed();
-      hideUpdateToast(true);
-    } else {
-      hideUpdateToast(true);
-    }
+    if (currentToastKind === 'admin') saveAdminHintDismissed();
+    if (currentToastKind === 'wayland') saveWaylandHintDismissed();
+    hideToast();
   });
 }
 
-function setUpdateToastDetailsExpanded(expanded: boolean): void {
-  const next = Boolean(expanded && updateToastHasNotes);
-  updateToastDetailsExpanded = next;
-  updateToastDrawerEl?.classList.toggle('hidden', !next);
-  updateToastEl.classList.toggle('has-notes', next);
-  if (btnToastDetailsEl) {
-    btnToastDetailsEl.setAttribute('aria-expanded', next ? 'true' : 'false');
-    btnToastDetailsEl.textContent = next
-      ? `${t('toast.btn_details_collapse')} ▴`
-      : `${t('toast.btn_details')} ▾`;
-  }
-  syncTopInteractiveBannerState();
-  scheduleAgentBubbleLayout();
-  syncWin7OverlayFn?.(false);
-  requestAnimationFrame(() => syncWin7OverlayFn?.(false));
-}
-
-function showPendingUpdateToast(): boolean {
-  if (
-    updateBusy ||
-    !latestUpdateInfo?.hasUpdate ||
-    dismissedVersion === latestUpdateInfo.latestVersion
-  ) {
-    return false;
-  }
-  const hasDownload = Boolean(latestUpdateInfo.downloadUrl);
-  const notes = getUpdateNotesList(latestUpdateInfo);
-  showUpdateToast(formatAvailableUpdateText(latestUpdateInfo.latestVersion), {
-    showInstall: hasDownload,
-    showOpen: !hasDownload || notes.length === 0,
-    openLabel: hasDownload ? t('toast.btn_changelog') : t('toast.btn_open'),
-    notes,
-    kind: 'update',
-  });
-  return true;
-}
-
-function hideUpdateToast(restorePendingUpdate = false): void {
+function hideToast(): void {
   if (toastAutoHideTimer !== null) {
     window.clearTimeout(toastAutoHideTimer);
     toastAutoHideTimer = null;
   }
-  const prevKind = currentToastKind;
   currentToastKind = null;
-  if (
-    restorePendingUpdate &&
-    (prevKind === 'transient' || prevKind === 'admin' || prevKind === 'wayland') &&
-    showPendingUpdateToast()
-  ) {
-    return;
-  }
-  if (!updateToastEl.classList.contains('hidden')) {
-    updateToastEl.classList.add('hidden');
-    updateToastHasNotes = false;
-    updateToastDetailsExpanded = false;
-    updateToastEl.classList.remove('has-notes');
-    updateToastDrawerEl?.classList.add('hidden');
-    btnToastDetailsEl?.classList.add('hidden');
-    syncTopInteractiveBannerState();
-    scheduleAgentBubbleLayout();
-    syncWin7OverlayFn?.(false);
-  }
+  if (notificationToastEl.classList.contains('hidden')) return;
+  notificationToastEl.classList.add('hidden');
+  syncTopInteractiveBannerState();
+  scheduleAgentBubbleLayout();
+  syncWin7OverlayFn?.(false);
 }
 
-function showUpdateToast(
+function showToast(
   text: string,
   options: {
-    showInstall?: boolean;
-    showUnlock?: boolean;
     showAdmin?: boolean;
     adminLabel?: string;
-    showOpen?: boolean;
-    openLabel?: string;
-    notes?: string[];
     autoHideMs?: number;
-    busy?: boolean;
-    kind?: 'update' | 'admin' | 'wayland' | 'transient';
+    kind?: 'admin' | 'wayland' | 'transient';
   } = {},
 ): void {
   if (toastAutoHideTimer !== null) {
@@ -6411,152 +6267,18 @@ function showUpdateToast(
     toastAutoHideTimer = null;
   }
   currentToastKind = options.kind ?? 'transient';
-  updateToastTextEl.textContent = text;
-  btnToastInstallEl.classList.toggle('hidden', !options.showInstall);
-  btnToastInstallEl.disabled = Boolean(options.busy);
-  btnToastUnlockEl.classList.toggle('hidden', !options.showUnlock);
+  notificationToastTextEl.textContent = text;
   if (btnToastAdminEl) {
     btnToastAdminEl.textContent = options.adminLabel ?? t('toast.btn_admin');
     btnToastAdminEl.classList.toggle('hidden', !options.showAdmin);
   }
-  btnToastOpenEl.textContent = options.openLabel ?? t('toast.btn_open');
-  btnToastOpenEl.title = options.kind === 'update' ? t('toast.changelog_title') : '';
-  btnToastOpenEl.classList.toggle('hidden', !options.showOpen);
-
-  const cleanNotes =
-    options.kind === 'update' && Array.isArray(options.notes)
-      ? options.notes.map((s) => s.trim()).filter(Boolean).slice(0, 4)
-      : [];
-  updateToastHasNotes = cleanNotes.length > 0;
-  updateToastDetailsExpanded = false;
-  if (updateToastNotesEl) {
-    updateToastNotesEl.textContent = '';
-    for (const line of cleanNotes) {
-      const li = document.createElement('li');
-      li.textContent = line;
-      updateToastNotesEl.appendChild(li);
-    }
-  }
-  if (btnToastDetailsEl) {
-    btnToastDetailsEl.classList.toggle('hidden', !updateToastHasNotes);
-    btnToastDetailsEl.setAttribute('aria-expanded', 'false');
-    btnToastDetailsEl.textContent = `${t('toast.btn_details')} ▾`;
-    btnToastDetailsEl.title = t('toast.changelog_title');
-  }
-  if (btnToastChangelogLinkEl) {
-    btnToastChangelogLinkEl.textContent = `${t('toast.changelog_title')} ↗`;
-  }
-  updateToastDrawerEl?.classList.add('hidden');
-  updateToastEl.classList.remove('has-notes');
-
-  updateToastEl.classList.remove('hidden');
+  notificationToastEl.classList.remove('hidden');
   syncTopInteractiveBannerState();
   scheduleAgentBubbleLayout();
   requestAnimationFrame(() => syncWin7OverlayFn?.(false));
 
   if (options.autoHideMs && options.autoHideMs > 0) {
-    toastAutoHideTimer = window.setTimeout(() => {
-      hideUpdateToast(true);
-    }, options.autoHideMs);
-  }
-}
-
-function handleUpdateProgressEvent(ev: UpdateProgressEvent, fromManual = false): void {
-  if (ev.info) {
-    latestUpdateInfo = ev.info;
-    appVersion = ev.info.currentVersion || appVersion;
-  }
-
-  switch (ev.stage) {
-    case 'checking':
-      updateBusy = true;
-      setUpdateHint(t('menu.checking_short'));
-      showUpdateToast(t('toast.checking'), { busy: true, kind: 'transient' });
-      break;
-    case 'available':
-      updateBusy = false;
-      if (latestUpdateInfo?.hasUpdate) {
-        const ver = latestUpdateInfo.latestVersion;
-        setUpdateHint(`⬆ v${ver}`, 'ready');
-        if (fromManual || dismissedVersion !== ver) {
-          const hasDownload = Boolean(latestUpdateInfo.downloadUrl);
-          const notes = getUpdateNotesList(latestUpdateInfo);
-          showUpdateToast(formatAvailableUpdateText(ver), {
-            showInstall: hasDownload,
-            showOpen: !hasDownload || notes.length === 0,
-            openLabel: hasDownload ? t('toast.btn_changelog') : t('toast.btn_open'),
-            notes,
-            kind: 'update',
-          });
-        }
-      }
-      break;
-    case 'up_to_date':
-      updateBusy = false;
-      setUpdateHint(`✓ v${appVersion}`);
-      showUpdateToast(`✓ ${t('toast.up_to_date', { ver: appVersion })}`, { autoHideMs: 2600, kind: 'transient' });
-      break;
-    case 'downloading':
-    case 'verifying':
-    case 'installing':
-      updateBusy = true;
-      setUpdateHint(t('menu.checking_short'), 'ready');
-      showUpdateToast(`⏳ ${ev.message}`, { busy: true, kind: 'transient' });
-      break;
-    case 'error':
-      updateBusy = false;
-      setUpdateHint('⚠', 'error');
-      showUpdateToast(`⚠ ${ev.message}`, {
-        showOpen: true,
-        autoHideMs: 5200,
-        kind: 'transient',
-      });
-      break;
-  }
-}
-
-async function triggerInstallUpdate(): Promise<void> {
-  if (updateBusy || !latestUpdateInfo || !latestUpdateInfo.hasUpdate) return;
-  updateBusy = true;
-  closeContextMenu();
-  showUpdateToast(`⏳ 正在下载 v${latestUpdateInfo.latestVersion}...`, { busy: true });
-  setUpdateHint('下载中...', 'ready');
-  try {
-    await invoke('install_update', { info: latestUpdateInfo });
-  } catch (err) {
-    updateBusy = false;
-    const msg = typeof err === 'string' ? err : String(err);
-    setUpdateHint('更新失败', 'error');
-    showUpdateToast(`⚠ ${msg}`, { showOpen: true, autoHideMs: 6500 });
-  }
-}
-
-async function triggerManualUpdateCheck(): Promise<void> {
-  if (updateBusy) return;
-  // If we already know an update is ready, clicking the menu item immediately starts installing it!
-  if (latestUpdateInfo?.hasUpdate && latestUpdateInfo.downloadUrl) {
-    await triggerInstallUpdate();
-    return;
-  }
-  updateBusy = true;
-  setUpdateHint(t('menu.checking_short'));
-  closeContextMenu();
-  showUpdateToast(t('toast.checking'), { busy: true });
-  try {
-    const info = await invoke<UpdateInfo>('check_for_update');
-    handleUpdateProgressEvent(
-      {
-        stage: info.hasUpdate ? 'available' : 'up_to_date',
-        message: info.hasUpdate
-          ? t('toast.available', { ver: info.latestVersion })
-          : t('toast.up_to_date', { ver: info.currentVersion }),
-        info,
-      },
-      true,
-    );
-  } catch (err) {
-    const msg = typeof err === 'string' ? err : String(err);
-    handleUpdateProgressEvent({ stage: 'error', message: msg, info: null }, true);
+    toastAutoHideTimer = window.setTimeout(hideToast, options.autoHideMs);
   }
 }
 
@@ -6566,7 +6288,6 @@ async function bootstrap(): Promise<void> {
       loadedSettings,
       loadedCats,
       loadedWardrobe,
-      loadedVer,
       resolvedLoc,
       loadedAdmin,
       loadedFishing,
@@ -6575,7 +6296,6 @@ async function bootstrap(): Promise<void> {
       invoke<AppSettings>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<WardrobeState>('get_wardrobe_state').catch(() => wardrobeState),
-      invoke<string>('get_app_version'),
       invoke<string>('get_resolved_locale').catch(() => ''),
       invoke<{ supported: boolean; elevated: boolean }>('get_admin_status').catch(() => ({
         supported: false,
@@ -6596,7 +6316,7 @@ async function bootstrap(): Promise<void> {
     void invoke('set_dragging', { dragging: false }).catch(() => {});
     void invoke('set_tail_picker_bounds', { bounds: null }).catch(() => {});
     void invoke('set_headroom_banner_open', { open: false }).catch(() => {});
-    void invoke('set_update_banner_open', { open: false, heightLog: 54 }).catch(() => {});
+    void invoke('set_notification_banner_open', { open: false, heightLog: 54 }).catch(() => {});
     void invoke('set_skill_dock_active', { active: false }).catch(() => {});
     void invoke('set_night_lamp_hit_rect', { rect: null }).catch(() => {});
     void invoke('set_companion_gift_hit_rect', { rect: null }).catch(() => {});
@@ -6708,10 +6428,6 @@ async function bootstrap(): Promise<void> {
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = filterRemovedBuiltins(loadedCats);
     }
-    if (loadedVer) {
-      appVersion = loadedVer;
-      setUpdateHint(`v${appVersion}`);
-    }
     if (resolvedLoc) {
       resolvedBackendLocale = resolvedLoc;
     }
@@ -6770,7 +6486,7 @@ async function bootstrap(): Promise<void> {
         if (vk && engine3d) engine3d.onKeyUp(vk);
       });
       const isInsideOverlayUi = (target: EventTarget | null): boolean =>
-        Boolean(target instanceof HTMLElement && target.closest('#overhead-stack, #update-toast, #cafe-top-bar, #piano-top-bar, #skill-dock, #companion-lamp-close, #companion-localhost-bar'));
+        Boolean(target instanceof HTMLElement && target.closest('#overhead-stack, #notification-toast, #cafe-top-bar, #piano-top-bar, #skill-dock, #companion-lamp-close, #companion-localhost-bar'));
       window.addEventListener('pointermove', (e) => {
         if (!engine3d || cafeModeActive || pianoModeActive || isInsideOverlayUi(e.target)) return;
         const nx = e.clientX / Math.max(1, window.innerWidth);
@@ -6950,7 +6666,7 @@ async function bootstrap(): Promise<void> {
           }
         }
       });
-      bindUpdateToastDetailsAndCloseListeners();
+      bindToastCloseListener();
       return;
     }
     console.error('Failed to load settings or cats:', err);
@@ -6961,11 +6677,7 @@ async function bootstrap(): Promise<void> {
     syncMenuUI();
   }
 
-  bindUpdateToastDetailsAndCloseListeners();
-
-  await listen<UpdateProgressEvent>('kuro-update-status', (ev) => {
-    handleUpdateProgressEvent(ev.payload, false);
-  });
+  bindToastCloseListener();
 
   void invoke<BackendPianoScoreStore>('piano_list_scores')
     .then((store) => handleBackendPianoScoreStore(store, false))
@@ -6975,16 +6687,21 @@ async function bootstrap(): Promise<void> {
     handleBackendPianoScoreStore(ev.payload, true);
   });
 
-  btnToastInstallEl.addEventListener('click', (e) => {
+  btnUnlockPetEl.addEventListener('click', async (e) => {
     e.stopPropagation();
-    void triggerInstallUpdate();
+    btnUnlockPetEl.disabled = true;
+    try {
+      settings = await invoke<AppSettings>('update_settings', {
+        patch: { ...settings, clickThroughLocked: false },
+      });
+      syncMenuUI();
+    } catch (err) {
+      console.error('Failed to unlock the desktop pet:', err);
+    } finally {
+      btnUnlockPetEl.disabled = false;
+    }
   });
-
-  btnToastUnlockEl.addEventListener('click', (e) => {
-    e.stopPropagation();
-    hideUpdateToast(false);
-    void applySettingsPatch({ clickThroughLocked: false });
-  });
+  window.addEventListener('resize', syncUnlockControl);
 
   btnToastAdminEl?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -6992,13 +6709,8 @@ async function bootstrap(): Promise<void> {
       void grantWaylandInputAccess();
       return;
     }
-    hideUpdateToast(false);
+    hideToast();
     void invoke('restart_as_admin');
-  });
-
-  btnToastOpenEl.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openUpdateChangelogUrl();
   });
 
   // On Linux Wayland without readable `/dev/input/event*` (#178), show a one-time dismissible
@@ -7007,8 +6719,8 @@ async function bootstrap(): Promise<void> {
     window.setTimeout(() => {
       void invoke<{ linuxWaylandInputHint?: boolean }>('get_admin_status')
         .then((st) => {
-          if (st?.linuxWaylandInputHint && !updateBusy && currentToastKind === null) {
-            showUpdateToast(`🐧 ${t('toast.wayland_input_hint')}`, {
+          if (st?.linuxWaylandInputHint && currentToastKind === null) {
+            showToast(`🐧 ${t('toast.wayland_input_hint')}`, {
               showAdmin: true,
               adminLabel: t('toast.wayland_grant'),
               autoHideMs: 16000,
@@ -7019,17 +6731,6 @@ async function bootstrap(): Promise<void> {
         .catch(() => {});
     }, 2200);
   }
-
-  window.addEventListener('resize', () => {
-    if (
-      !updateToastEl.classList.contains('hidden') &&
-      currentToastKind === 'update' &&
-      latestUpdateInfo?.hasUpdate &&
-      !updateBusy
-    ) {
-      updateToastTextEl.textContent = formatAvailableUpdateText(latestUpdateInfo.latestVersion);
-    }
-  });
 
   if (isMacPlatform()) {
     await listen<boolean>('kuro-trackpad-unavailable', (ev) => {
@@ -7169,19 +6870,11 @@ async function bootstrap(): Promise<void> {
     if (prevCatBreed !== settings.catBreed) {
       companionDirector?.onCatChanged();
     }
-    if (prevLock !== null && prevLock !== settings.clickThroughLocked) {
-      if (settings.clickThroughLocked) {
-        showUpdateToast(formatLockedToastText(false), {
-          showUnlock: true,
-          autoHideMs: 4200,
-          kind: 'transient',
-        });
-      } else {
-        showUpdateToast(
-          window.innerWidth < 260 ? '🔓' : `🔓 ${t('toast.unlocked')}`,
-          { autoHideMs: 2200, kind: 'transient' },
-        );
-      }
+    if (prevLock && !settings.clickThroughLocked) {
+      showToast(
+        window.innerWidth < 260 ? '🔓' : `🔓 ${t('toast.unlocked')}`,
+        { autoHideMs: 2200, kind: 'transient' },
+      );
     }
   });
 
@@ -8133,12 +7826,11 @@ async function bootstrap(): Promise<void> {
         isWindowsPlatform() &&
         gameActive &&
         ev.payload?.needsAdmin &&
-        !updateBusy &&
         !adminHintShownThisSession &&
         !isAdminHintDismissed()
       ) {
         adminHintShownThisSession = true;
-        showUpdateToast(formatAdminGameToastText(), {
+        showToast(formatAdminGameToastText(), {
           showAdmin: true,
           autoHideMs: 14000,
           kind: 'admin',
@@ -8778,13 +8470,9 @@ async function bootstrap(): Promise<void> {
   canvas3dMouseDownListener = handleCanvasMouseDown;
   canvas.addEventListener('mousedown', handleCanvasMouseDown);
 
-  // Right-click opens sleek dark glass settings menu (both 2D & 3D canvases!)
+  // Right-click opens the interaction shortcuts from either renderer.
   const handleCanvasContextMenu = (e: MouseEvent) => {
     e.preventDefault();
-    if (treatModeActive) {
-      cleanupTreatModeDesktop(true);
-      return;
-    }
     if (tailPickerSaving) return;
     if (tailPickerOpen) {
       closeTailPicker();
@@ -9214,9 +8902,6 @@ async function bootstrap(): Promise<void> {
       case 'desktop-shortcut':
         void createDesktopShortcut();
         break;
-      case 'check-update':
-        void triggerManualUpdateCheck();
-        break;
       case 'open-tail-picker':
         void openTailPicker();
         break;
@@ -9294,9 +8979,11 @@ async function bootstrap(): Promise<void> {
             );
           }
         }
-        if (updateToastEl && !updateToastEl.classList.contains('hidden')) {
-          const isCard = updateToastEl.classList.contains('has-notes');
-          pushElementOverlayRect(updateToastEl, isCard ? 14 : 999);
+        if (!btnUnlockPetEl.classList.contains('hidden')) {
+          pushElementOverlayRect(btnUnlockPetEl, 999);
+        }
+        if (notificationToastEl && !notificationToastEl.classList.contains('hidden')) {
+          pushElementOverlayRect(notificationToastEl, 999);
         }
         if (agentBubbleEl && !agentBubbleEl.classList.contains('hidden')) {
           const pills = agentBubbleEl.querySelectorAll<HTMLElement>('.agent-bubble');
@@ -9380,7 +9067,7 @@ async function bootstrap(): Promise<void> {
         void invoke('win7_sync_overlay', { rects, focusMenu });
       };
       syncWin7OverlayFn = syncWin7Overlay;
-      updateToastEl?.addEventListener('animationend', () => syncWin7Overlay(false));
+      notificationToastEl?.addEventListener('animationend', () => syncWin7Overlay(false));
       agentBubbleEl?.addEventListener('animationend', () => syncWin7Overlay(false));
       skillBubbleLaneEl?.addEventListener('animationend', () => syncWin7Overlay(false));
       companionBubbleEl?.addEventListener('animationend', () => syncWin7Overlay(false));
@@ -9390,10 +9077,6 @@ async function bootstrap(): Promise<void> {
       });
 
       await listen<{ x: number; y: number }>('kuro-win7-contextmenu', (ev) => {
-        if (treatModeActive) {
-          cleanupTreatModeDesktop(true);
-          return;
-        }
         openContextMenu(ev.payload.x, ev.payload.y);
       });
       await listen('kuro-win7-close-menu', () => {
@@ -9640,33 +9323,6 @@ async function bootstrap(): Promise<void> {
     // Non-Win7 or unsupported: keep native transparency untouched
   }
 
-  // Issue #41 safety reminder: when click-through lock was persisted across restarts,
-  // briefly show a one-click [解锁] toast so users can never feel trapped (even at 20%-36% scale).
-  if (
-    settings.clickThroughLocked &&
-    !(settings.obsEnabled && settings.obsHidePet) &&
-    !(settings.liveCaptureEnabled && settings.liveHidePet)
-  ) {
-    showUpdateToast(formatLockedToastText(true), {
-      showUnlock: true,
-      autoHideMs: 5200,
-      kind: 'transient',
-    });
-  }
-
-  // If the background updater already discovered a release before the webview finished loading, show it.
-  try {
-    const cachedUpd = await invoke<UpdateInfo | null>('get_cached_update_info');
-    if (cachedUpd?.hasUpdate) {
-      latestUpdateInfo = cachedUpd;
-      setUpdateHint(`⬆ v${cachedUpd.latestVersion}`, 'ready');
-      if (updateToastEl.classList.contains('hidden')) {
-        showPendingUpdateToast();
-      }
-    }
-  } catch {
-    // Ignore if command unavailable
-  }
 }
 
 void bootstrap();

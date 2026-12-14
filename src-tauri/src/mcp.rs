@@ -2,7 +2,7 @@ use crate::cats::{
     all_cats, cat_exists, cat_schema_guide, cats_path, delete_custom_cat, patch_custom_cat,
     sanitize_cat_id, upsert_custom_cat, CatSkinConfig,
 };
-use crate::config::{load_settings, save_settings};
+use crate::config::{default_mcp_port, load_settings, save_settings, FIXED_CAT_BREED};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
@@ -1313,7 +1313,7 @@ fn parse_hook_payload_inner(
 /// `session/event` (thinking, tool calls, live todo tasks & step progress, approvals, turn ends)
 /// automatically in real time — identical to `dsh-pet` / `dsh-dafeiyu`, with zero token cost.
 pub fn ensure_dsh_bridge_plugin(port: u16) -> Option<std::path::PathBuf> {
-    let actual_port = if port == 0 { 27420 } else { port };
+    let actual_port = if port == 0 { default_mcp_port() } else { port };
     let plugin_dir = crate::config::app_data_dir().join("dsh-plugin");
     std::fs::create_dir_all(&plugin_dir).ok()?;
 
@@ -1954,7 +1954,7 @@ export function apply(ctx, config = {{}}) {{
 /// directory so OpenCode can track every tool call, session status, and permission prompt with zero
 /// token cost (simply copy into `~/.config/opencode/plugins/kurocat.js`).
 pub fn ensure_opencode_bridge_plugin(port: u16) -> Option<std::path::PathBuf> {
-    let actual_port = if port == 0 { 27420 } else { port };
+    let actual_port = if port == 0 { default_mcp_port() } else { port };
     let plugin_dir = crate::config::app_data_dir().join("opencode-plugin");
     std::fs::create_dir_all(&plugin_dir).ok()?;
     let plugin_path = plugin_dir.join("kurocat.js");
@@ -2220,7 +2220,7 @@ fn build_ustar_gzip_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool {
-    let actual_port = if port == 0 { 27420 } else { port };
+    let actual_port = if port == 0 { default_mcp_port() } else { port };
     let addr = SocketAddr::from(([127, 0, 0, 1], actual_port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) else {
         return false;
@@ -2443,7 +2443,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "upsert_cat",
-            "description": "Create a new custom cat skin or update an existing one with full 2D & 3D live hot-reload! Supports coat colors, pattern, faceShape, earShape, eye/pupil/heterochromia, nose/mouth/eyebrow/whisker/blush sculpting, and spots[]. Set merge: true to patch only supplied fields.",
+            "description": "Create or update a custom cat skin in the library. Supports coat colors, pattern, faceShape, earShape, eye/pupil/heterochromia, nose/mouth/eyebrow/whisker/blush sculpting, and spots[]. Set merge: true to patch only supplied fields.",
             "inputSchema": {
                 "type": "object",
                 "required": ["cat"],
@@ -2452,11 +2452,6 @@ fn tool_definitions() -> Value {
                         "type": "object",
                         "required": ["id"],
                         "properties": skin_props
-                    },
-                    "activate": {
-                        "type": "boolean",
-                        "default": true,
-                        "description": "Immediately switch the live desktop cat to this skin (default: true)."
                     },
                     "merge": {
                         "type": "boolean",
@@ -2478,23 +2473,18 @@ fn tool_definitions() -> Value {
                         "type": "object",
                         "description": "Subset of CatSkinConfig fields to update",
                         "properties": skin_props
-                    },
-                    "activate": {
-                        "type": "boolean",
-                        "default": true,
-                        "description": "Immediately switch to this cat after patching (default: true)."
                     }
                 }
             }
         },
         {
             "name": "switch_cat",
-            "description": "Switch the active skin displayed on the user's desktop by ID (e.g. 'black', 'ragdoll', 'orange-tabby', 'calico', 'tuxedo', 'siamese', 'dafeiyu', 'naiwa', or any custom ID).",
+            "description": "Confirm the active desktop skin, which is fixed to the built-in black cat.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
-                    "id": { "type": "string", "description": "Cat ID to activate" }
+                    "id": { "type": "string", "enum": [FIXED_CAT_BREED] }
                 }
             }
         },
@@ -2524,7 +2514,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "catBreed": { "type": "string", "description": "Active skin ID to switch to (e.g. 'black', 'ragdoll', 'dafeiyu', 'naiwa', or custom ID)." },
+                    "catBreed": { "type": "string", "enum": [FIXED_CAT_BREED] },
                     "laoWuHandover": { "type": "boolean", "default": true, "description": "Play the Lao Wu handover animation when switching between built-in 3D cats (default: true)." },
                     "renderMode": { "type": "string", "enum": ["2d", "3d"], "description": "Visual engine mode: '2d' or '3d'." },
                     "collarColor": { "type": "string", "enum": ["none", "red", "blue", "pink", "green"], "description": "Optional collar color (works with both classic bell and fish name tag)." },
@@ -2720,19 +2710,10 @@ fn execute_tool(
 
             match save_res {
                 Ok(saved) => {
-                    let activate = args
-                        .get("activate")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    if activate {
-                        let mut s = load_settings();
-                        s.cat_breed = saved.id.clone();
-                        save_settings(&s);
-                    }
                     on_change();
                     ok_text(json!({
                         "status": "saved",
-                        "activated": activate,
+                        "activated": false,
                         "cat": saved
                     }))
                 }
@@ -2748,19 +2729,10 @@ fn execute_tool(
             };
             match patch_custom_cat(id_raw, patch_obj) {
                 Ok(saved) => {
-                    let activate = args
-                        .get("activate")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    if activate {
-                        let mut s = load_settings();
-                        s.cat_breed = saved.id.clone();
-                        save_settings(&s);
-                    }
                     on_change();
                     ok_text(json!({
                         "status": "patched",
-                        "activated": activate,
+                        "activated": false,
                         "cat": saved
                     }))
                 }
@@ -2772,22 +2744,11 @@ fn execute_tool(
                 return err_text("Missing required 'id' string argument.");
             };
             let id = sanitize_cat_id(id_raw);
-            if !cat_exists(&id) {
-                let ids: Vec<String> = all_cats().into_iter().map(|c| c.id).collect();
-                return err_text(&format!(
-                    "Cat '{}' not found. Available IDs: {:?}",
-                    id, ids
-                ));
+            if id != FIXED_CAT_BREED {
+                return err_text("The desktop pet is fixed to the black cat.");
             }
-            let mut s = load_settings();
-            s.cat_breed = id.clone();
-            if id == "naiwa" && s.render_mode == "2d" {
-                s.render_mode = "3d".to_string();
-            }
-            save_settings(&s);
-            on_change();
             ok_text(json!({
-                "status": "switched",
+                "status": "active",
                 "activeCatId": id
             }))
         }
@@ -2799,11 +2760,6 @@ fn execute_tool(
             match delete_custom_cat(&id) {
                 Ok(removed) => {
                     if removed {
-                        let mut s = load_settings();
-                        if s.cat_breed == id && !cat_exists(&id) {
-                            s.cat_breed = "black".to_string();
-                            save_settings(&s);
-                        }
                         on_change();
                         ok_text(json!({
                             "status": "deleted",
@@ -2840,13 +2796,12 @@ fn execute_tool(
                 ));
             }
             let mut s = load_settings();
-            if let Some(breed) = args.get("catBreed").and_then(|v| v.as_str()) {
-                let clean = sanitize_cat_id(breed);
-                if cat_exists(&clean) {
-                    s.cat_breed = clean;
-                } else {
-                    return err_text(&format!("Unknown catBreed '{}'.", clean));
-                }
+            if args
+                .get("catBreed")
+                .and_then(|v| v.as_str())
+                .is_some_and(|breed| sanitize_cat_id(breed) != FIXED_CAT_BREED)
+            {
+                return err_text("The desktop pet is fixed to the black cat.");
             }
             if let Some(b) = args.get("laoWuHandover").and_then(|v| v.as_bool()) {
                 s.lao_wu_handover = b;
@@ -2857,17 +2812,8 @@ fn execute_tool(
             if let Some(opacity) = args.get("opacity").and_then(|v| v.as_f64()) {
                 s.opacity = crate::config::normalize_opacity(opacity);
             }
-            let mut explicit_render_mode = false;
             if let Some(rm) = args.get("renderMode").and_then(|v| v.as_str()) {
-                explicit_render_mode = true;
                 s.render_mode = crate::config::normalize_render_mode(rm);
-            }
-            if s.render_mode == "2d" && s.cat_breed == "naiwa" {
-                if explicit_render_mode {
-                    s.cat_breed = "black".to_string();
-                } else {
-                    s.render_mode = "3d".to_string();
-                }
             }
             if let Some(cc) = args.get("collarColor").and_then(|v| v.as_str()) {
                 s.collar_color = crate::config::normalize_collar_color(cc);
@@ -3202,7 +3148,7 @@ pub fn start_http_mcp_server<F, G>(
     F: Fn() + Send + Sync + 'static,
     G: Fn(AgentCompanionEvent) + Send + Sync + 'static,
 {
-    let actual_port = if port == 0 { 27420 } else { port };
+    let actual_port = if port == 0 { default_mcp_port() } else { port };
     let on_change = Arc::new(on_change);
     let on_agent_event = Arc::new(on_agent_event);
     std::thread::spawn(move || {
@@ -4166,6 +4112,28 @@ mod tests {
                 .expect("valid JSON output");
         let cats = payload["cats"].as_array().expect("cats array");
         assert!(!cats.iter().any(|c| c["id"] == "shiba-inu" || c["id"] == "golden-retriever"));
+    }
+
+    #[test]
+    fn mcp_cannot_switch_the_desktop_pet() {
+        for (name, arguments) in [
+            ("switch_cat", json!({"id": "ragdoll"})),
+            ("update_settings", json!({"catBreed": "ragdoll"})),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            });
+            let response = handle_jsonrpc(
+                &req,
+                &|| panic!("a rejected change must not trigger a reload"),
+                &|_| {},
+            )
+            .expect("response expected");
+            assert_eq!(response["result"]["isError"], true, "{name}");
+        }
     }
 
     #[test]

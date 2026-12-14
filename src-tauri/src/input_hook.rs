@@ -78,7 +78,6 @@ enum RawHookMsg {
 }
 
 static HOOK_TX: OnceLock<mpsc::SyncSender<RawHookMsg>> = OnceLock::new();
-static KEY_EVENTS_RECEIVED: AtomicU64 = AtomicU64::new(0);
 static ALT_HELD: AtomicBool = AtomicBool::new(false);
 static CTRL_HELD: AtomicBool = AtomicBool::new(false);
 static HOOKS_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -525,7 +524,7 @@ pub fn set_pause_hotkey(spec: &str) {
             PAUSE_HOTKEY_STATE.store(0, Ordering::SeqCst);
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let state = if crate::config::parse_pause_hotkey_vk(&normalized).is_some() {
             1
@@ -999,6 +998,7 @@ impl KeyDeduplicator {
 /// Maps USB HID Usage ID (Usage Page 0x07: Keyboard/Keypad) to Windows VK codes
 /// used by the KuroCat frontend keyboard layout.
 #[allow(dead_code)]
+#[cfg(test)]
 pub fn hid_usage_to_vk(usage: u32) -> Option<u32> {
     let vk = match usage {
         // Letters A..Z (0x04..=0x1D)
@@ -1504,7 +1504,6 @@ pub fn start_global_hooks(app: AppHandle) {
                                 }
                             }
                             if !repeat {
-                                KEY_EVENTS_RECEIVED.fetch_add(1, Ordering::Relaxed);
                                 if crate::activity_stats::record_key_press()
                                     && app.get_webview_window("skill-host").is_some()
                                     && crate::activity_stats::should_emit_live_tick(1000)
@@ -4563,161 +4562,6 @@ fn run_windows_raw_mouse_and_lifecycle_loop() {
     }
 }
 
-/// Parses `codesign -d -r- <app>` output into a canonical macOS TCC signing identity fingerprint:
-/// - Ad-hoc builds: `cdhash:<sorted-hashes>` (changes on every build)
-/// - Stable self-signed leaf certificate builds (`scripts/macos-codesign.sh`): `cert:<sha1>`
-/// - Apple Developer ID / CA-signed builds: `dr:<normalized-designated-requirement>`
-///
-/// Tracking all three forms lets startup detect identity transitions (especially upgrading from
-/// legacy ad-hoc builds <= v5.1.2 to the fixed certificate builds >= v5.1.3) and auto-purge
-/// stale macOS TCC "ghost toggles" once without ever disturbing working or unchanged certs.
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn parse_macos_signing_identity(codesign_output: &str) -> Option<String> {
-    let req_line = codesign_output
-        .lines()
-        .find_map(|line| {
-            let trimmed = line.trim();
-            trimmed
-                .split_once("designated =>")
-                .map(|(_, rhs)| rhs.trim())
-        })
-        .unwrap_or(codesign_output.trim());
-
-    if req_line.is_empty() {
-        return None;
-    }
-
-    let lower = req_line.to_ascii_lowercase();
-
-    // 1. Fixed self-signed certificate leaf hash (e.g. `certificate leaf = H"fca9bb6e..."`)
-    if let Some(leaf_idx) = lower.find("certificate leaf") {
-        let after_leaf = lower[leaf_idx + "certificate leaf".len()..].trim_start();
-        if let Some(after_eq) = after_leaf.strip_prefix('=') {
-            let after_eq = after_eq.trim_start();
-            if let Some(after_h) = after_eq.strip_prefix("h\"") {
-                if let Some(end) = after_h.find('"') {
-                    let hex = after_h[..end].trim();
-                    if hex.len() >= 16 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                        return Some(format!("cert:{}", hex));
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Apple Developer ID / CA-signed designated requirement
-    if lower.contains("anchor apple") || lower.contains("certificate ") {
-        let normalized = req_line
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !normalized.is_empty() {
-            return Some(format!("dr:{}", normalized));
-        }
-        return None;
-    }
-
-    // 3. Ad-hoc signature pinned to per-binary cdhash(es)
-    let mut hashes: Vec<String> = Vec::new();
-    let mut rest = req_line;
-    while let Some(idx) = rest.find("cdhash H\"") {
-        let after = &rest[idx + "cdhash H\"".len()..];
-        let Some(end) = after.find('"') else {
-            break;
-        };
-        let hex = after[..end].trim().to_ascii_lowercase();
-        if hex.len() >= 16 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            hashes.push(hex);
-        }
-        rest = &after[end + 1..];
-    }
-
-    if hashes.is_empty() {
-        return None;
-    }
-    hashes.sort();
-    hashes.dedup();
-    Some(format!("cdhash:{}", hashes.join("|")))
-}
-
-/// Decides whether startup should run `tccutil reset` once to purge broken macOS "ghost toggles"
-/// left behind after a code-signing identity change (ad-hoc rebuild OR ad-hoc -> certificate migration).
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn should_auto_reset_stale_macos_tcc(
-    current_sig: Option<&str>,
-    prev_recorded_sig: Option<&str>,
-    has_existing_settings: bool,
-    ax_trusted: bool,
-    listen_trusted: bool,
-) -> bool {
-    let Some(curr) = current_sig.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    // Never disturb already-working permissions
-    if ax_trusted && listen_trusted {
-        return false;
-    }
-    match prev_recorded_sig.map(str::trim).filter(|s| !s.is_empty()) {
-        // Already checked/reset once for this exact signing identity — never loop!
-        Some(prev) if prev == curr => false,
-        // Upgraded across different signing identities (e.g. ad-hoc -> fixed cert) -> stale ghost entry!
-        Some(_) => true,
-        // Upgraded from an older version (<= v5.1.0 / v5.1.3 cert without marker) that already saved settings.json
-        None => has_existing_settings,
-    }
-}
-
-/// Returns ONLY the macOS TCC services that are currently untrusted when an identity transition
-/// requires purging stale ghost toggles, ensuring an already-working grant is never wiped.
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn stale_macos_tcc_services_to_reset(
-    current_sig: Option<&str>,
-    prev_recorded_sig: Option<&str>,
-    has_existing_settings: bool,
-    ax_trusted: bool,
-    listen_trusted: bool,
-) -> Vec<&'static str> {
-    if !should_auto_reset_stale_macos_tcc(
-        current_sig,
-        prev_recorded_sig,
-        has_existing_settings,
-        ax_trusted,
-        listen_trusted,
-    ) {
-        return Vec::new();
-    }
-    let mut services = Vec::with_capacity(2);
-    if !ax_trusted {
-        services.push("Accessibility");
-    }
-    if !listen_trusted {
-        services.push("ListenEvent");
-    }
-    services
-}
-
-/// Extracts `kCGSSessionSecureInputPID = <pid>` from `ioreg -l -w 0` output when another macOS
-/// app has enabled Secure Keyboard Input (which silently blocks global keyboard capture).
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn parse_macos_secure_input_pid(ioreg_output: &str) -> Option<u32> {
-    for line in ioreg_output.lines() {
-        let Some((_, rhs)) = line.split_once("kCGSSessionSecureInputPID") else {
-            continue;
-        };
-        let digits: String = rhs
-            .chars()
-            .skip_while(|c| !c.is_ascii_digit())
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(pid) = digits.parse::<u32>() {
-            if pid > 0 {
-                return Some(pid);
-            }
-        }
-    }
-    None
-}
-
 /// Apple IOKit `kIOReturnExclusiveAccess` (`iokit_common_err(0x2c5)` = `0xe00002c5`).
 /// Returned by `IOHIDManagerOpen` when another process (such as Karabiner-Elements) holds an
 /// exclusive seize on one matched physical keyboard while non-seized devices still opened cleanly.
@@ -4763,21 +4607,8 @@ pub(crate) fn hid_open_retry_backoff_secs(consecutive_failures: u32) -> u64 {
     }
 }
 
-/// Explicit opt-out (`KUROCAT_MACOS_DISABLE_HID=1|true|yes|on`) to disable the macOS `IOHIDManager`
-/// keyboard channel while keeping `CGEventTap` + `AppKit NSEvent` system keyboard/mouse tracking (#212).
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn is_macos_hid_keyboard_disabled_env(val: Option<&str>) -> bool {
-    val.map(|raw| {
-        matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-    .unwrap_or(false)
-}
-
-/// Resolves macOS `CGEvent` scroll wheel delta from vertical line (`axis1`), fine pixel
-/// (`point_axis1`), horizontal line (`axis2`), and horizontal pixel (`point_axis2`) fields
+/// Resolves a macOS scroll delta using vertical line and pixel values first,
+/// then horizontal line and pixel values,
 /// so slow trackpad scrolling and horizontal two-finger swipes never collapse to `0` (#226).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn resolve_macos_scroll_delta(
@@ -4800,51 +4631,40 @@ pub(crate) fn resolve_macos_scroll_delta(
 
 #[cfg(target_os = "macos")]
 pub mod macos_hook {
-    use super::{
-        classify_hid_manager_open_result, hid_open_retry_backoff_secs, hid_usage_to_vk,
-        is_macos_hid_keyboard_disabled_env, parse_macos_secure_input_pid,
-        parse_macos_signing_identity, resolve_macos_scroll_delta,
-        stale_macos_tcc_services_to_reset, HidManagerOpenDisposition, KeySource, RawHookMsg,
-        HOOK_TX, KEY_EVENTS_RECEIVED,
-    };
-    use crate::mac_keycodes::{keyboard_action_vk, macos_keycode_to_vk, modifier_down};
-    use crate::mac_modifier_mapping::{is_remappable_modifier, ModifierPresses};
-    use block2::{Block, RcBlock};
+    use super::{resolve_macos_scroll_delta, RawHookMsg, HOOK_TX};
+    use block2::RcBlock;
     use objc2_app_kit::{
-        NSEvent, NSEventMask, NSEventType, NSWorkspace, NSWorkspaceDidWakeNotification,
-        NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
+        NSEvent, NSEventMask, NSEventSubtype, NSEventType, NSWorkspace,
+        NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
+        NSWorkspaceSessionDidBecomeActiveNotification,
     };
     use objc2_foundation::NSNotification;
-    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-    use std::sync::{Once, OnceLock};
-    use std::thread::{self, JoinHandle};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use tauri::AppHandle;
 
-    type CGEventTapProxy = *mut c_void;
-    type CGEventRef = *mut c_void;
-    type CFMachPortRef = *mut c_void;
-    type CFRunLoopSourceRef = *mut c_void;
-    type CFRunLoopTimerRef = *mut c_void;
-    type CFRunLoopRef = *mut c_void;
-    type CFStringRef = *const c_void;
-    type CFDictionaryRef = *const c_void;
-    type CFArrayRef = *const c_void;
-    type CFAllocatorRef = *const c_void;
-    type CFBooleanRef = *const c_void;
-    type CGEventType = u32;
-    type CGEventMask = u64;
-    type CGDirectDisplayID = u32;
+    const EVENT_SOURCE_COMBINED_SESSION: i32 = 0;
+    const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+    const K_CG_MOUSE_BUTTON_CENTER: u32 = 2;
+    const FLAG_CONTROL: u64 = 0x0004_0000;
+    const FLAG_OPTION: u64 = 0x0008_0000;
+    const POINTER_EVENTS: [NSEventType; 11] = [
+        NSEventType::LeftMouseDown,
+        NSEventType::LeftMouseUp,
+        NSEventType::RightMouseDown,
+        NSEventType::RightMouseUp,
+        NSEventType::OtherMouseDown,
+        NSEventType::OtherMouseUp,
+        NSEventType::MouseMoved,
+        NSEventType::LeftMouseDragged,
+        NSEventType::RightMouseDragged,
+        NSEventType::OtherMouseDragged,
+        NSEventType::ScrollWheel,
+    ];
 
-    type IOHIDManagerRef = *mut c_void;
-    type IOHIDDeviceRef = *mut c_void;
-    type IOHIDValueRef = *mut c_void;
-    type IOHIDElementRef = *mut c_void;
-    type IOReturn = i32;
-    type IOOptionBits = u32;
+    static MAC_WAKE_GEN: AtomicU64 = AtomicU64::new(0);
 
     #[repr(C)]
     #[derive(Copy, Clone, Debug)]
@@ -4867,71 +4687,6 @@ pub mod macos_hook {
         size: CGSize,
     }
 
-    const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
-    const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
-    const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
-    const K_CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
-    const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
-    const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
-    const K_CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
-    const K_CG_EVENT_KEY_DOWN: u32 = 10;
-    const K_CG_EVENT_KEY_UP: u32 = 11;
-    const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
-    const K_CG_EVENT_SCROLL_WHEEL: u32 = 22;
-    const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
-    const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
-    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFFFFFE;
-    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFFFFFF;
-    const K_CF_RUN_LOOP_RUN_FINISHED: i32 = 1;
-
-    const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
-    const K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS_1: u32 = 11;
-    const K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS_2: u32 = 12;
-    const K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1: u32 = 96;
-    const K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2: u32 = 97;
-
-    const K_CG_HID_EVENT_TAP: u32 = 0;
-    const K_CG_SESSION_EVENT_TAP: u32 = 1;
-    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
-    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
-    const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
-
-    const K_CF_STRING_ENCODING_UTF8: u32 = 0x08000100;
-    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
-
-    const K_IO_HID_OPTIONS_TYPE_NONE: IOOptionBits = 0;
-    const K_HID_PAGE_GENERIC_DESKTOP: i32 = 0x01;
-    const K_HID_USAGE_GD_KEYBOARD: i32 = 0x06;
-    const K_HID_USAGE_GD_KEYPAD: i32 = 0x07;
-    const K_HID_PAGE_KEYBOARD_OR_KEYPAD: u32 = 0x07;
-
-    // CGEventFlags modifier masks
-    const FLAG_CONTROL: u64 = 0x00040000;
-    const FLAG_OPTION: u64 = 0x00080000;
-
-    type CGEventTapCallBack = extern "C" fn(
-        proxy: CGEventTapProxy,
-        event_type: CGEventType,
-        event: CGEventRef,
-        user_info: *mut c_void,
-    ) -> CGEventRef;
-
-    type CFRunLoopTimerCallBack = extern "C" fn(timer: CFRunLoopTimerRef, info: *mut c_void);
-
-    type IOHIDValueCallback = extern "C" fn(
-        context: *mut c_void,
-        result: IOReturn,
-        sender: *mut c_void,
-        value: IOHIDValueRef,
-    );
-
-    type IOHIDDeviceCallback = extern "C" fn(
-        context: *mut c_void,
-        result: IOReturn,
-        sender: *mut c_void,
-        device: IOHIDDeviceRef,
-    );
-
     #[link(name = "Carbon", kind = "framework")]
     extern "C" {
         fn IsSecureEventInputEnabled() -> u8;
@@ -4939,161 +4694,19 @@ pub mod macos_hook {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
-        fn CGPreflightListenEventAccess() -> bool;
-        fn CGRequestListenEventAccess() -> bool;
         fn CGEventSourceFlagsState(state_id: i32) -> u64;
         fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
         fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
-        fn CGEventTapCreate(
-            tap: u32,
-            place: u32,
-            options: u32,
-            events_of_interest: CGEventMask,
-            callback: CGEventTapCallBack,
-            user_info: *mut c_void,
-        ) -> CFMachPortRef;
-        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
-        fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
-        fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
-        fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
-        fn CGEventGetFlags(event: CGEventRef) -> u64;
-        fn CGMainDisplayID() -> CGDirectDisplayID;
-        fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
-        fn CGEventCreate(source: *const c_void) -> CGEventRef;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        static kCFRunLoopCommonModes: CFStringRef;
-        static kCFRunLoopDefaultMode: CFStringRef;
-        static kCFBooleanTrue: CFBooleanRef;
-        static kCFTypeDictionaryKeyCallBacks: u8;
-        static kCFTypeDictionaryValueCallBacks: u8;
-        static kCFTypeArrayCallBacks: u8;
-
-        fn CFStringCreateWithBytes(
-            alloc: CFAllocatorRef,
-            bytes: *const u8,
-            num_bytes: isize,
-            encoding: u32,
-            is_external_representation: u8,
-        ) -> CFStringRef;
-        fn CFNumberCreate(
-            allocator: CFAllocatorRef,
-            the_type: isize,
-            value_ptr: *const c_void,
-        ) -> *const c_void;
-        fn CFArrayCreate(
-            allocator: CFAllocatorRef,
-            values: *const *const c_void,
-            num_values: isize,
-            call_backs: *const c_void,
-        ) -> CFArrayRef;
-        fn CFDictionaryCreate(
-            allocator: CFAllocatorRef,
-            keys: *const *const c_void,
-            values: *const *const c_void,
-            num_values: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> CFDictionaryRef;
-        fn CFMachPortCreateRunLoopSource(
-            allocator: CFAllocatorRef,
-            port: CFMachPortRef,
-            order: isize,
-        ) -> CFRunLoopSourceRef;
-        fn CFMachPortInvalidate(port: CFMachPortRef);
-        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
-        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
-        fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
-        fn CFRunLoopRun();
-        fn CFRunLoopRunInMode(mode: CFStringRef, seconds: f64, return_after_source: u8) -> i32;
-        fn CFRunLoopStop(rl: CFRunLoopRef);
-        fn CFRunLoopPerformBlock(rl: CFRunLoopRef, mode: CFStringRef, block: &Block<dyn Fn()>);
-        fn CFRunLoopWakeUp(rl: CFRunLoopRef);
-        fn CFAbsoluteTimeGetCurrent() -> f64;
-        fn CFRunLoopTimerCreate(
-            allocator: CFAllocatorRef,
-            fire_date: f64,
-            interval: f64,
-            flags: usize,
-            order: isize,
-            callout: CFRunLoopTimerCallBack,
-            context: *mut c_void,
-        ) -> CFRunLoopTimerRef;
-        fn CFRunLoopAddTimer(rl: CFRunLoopRef, timer: CFRunLoopTimerRef, mode: CFStringRef);
-        fn CFRunLoopTimerInvalidate(timer: CFRunLoopTimerRef);
-        fn CFRelease(cf: *const c_void);
+        fn CFRelease(object: *const c_void);
     }
-
-    #[link(name = "IOKit", kind = "framework")]
-    extern "C" {
-        fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: IOOptionBits) -> IOHIDManagerRef;
-        fn IOHIDManagerSetDeviceMatchingMultiple(manager: IOHIDManagerRef, multiple: CFArrayRef);
-        fn IOHIDManagerRegisterInputValueCallback(
-            manager: IOHIDManagerRef,
-            callback: Option<IOHIDValueCallback>,
-            context: *mut c_void,
-        );
-        fn IOHIDManagerRegisterDeviceMatchingCallback(
-            manager: IOHIDManagerRef,
-            callback: Option<IOHIDDeviceCallback>,
-            context: *mut c_void,
-        );
-        fn IOHIDManagerRegisterDeviceRemovalCallback(
-            manager: IOHIDManagerRef,
-            callback: Option<IOHIDDeviceCallback>,
-            context: *mut c_void,
-        );
-        fn IOHIDManagerScheduleWithRunLoop(
-            manager: IOHIDManagerRef,
-            run_loop: CFRunLoopRef,
-            run_loop_mode: CFStringRef,
-        );
-        fn IOHIDManagerUnscheduleFromRunLoop(
-            manager: IOHIDManagerRef,
-            run_loop: CFRunLoopRef,
-            run_loop_mode: CFStringRef,
-        );
-        fn IOHIDManagerOpen(manager: IOHIDManagerRef, options: IOOptionBits) -> IOReturn;
-        fn IOHIDManagerClose(manager: IOHIDManagerRef, options: IOOptionBits) -> IOReturn;
-        fn IOHIDValueGetElement(value: IOHIDValueRef) -> IOHIDElementRef;
-        fn IOHIDValueGetLength(value: IOHIDValueRef) -> isize;
-        fn IOHIDValueGetIntegerValue(value: IOHIDValueRef) -> isize;
-        fn IOHIDElementGetUsagePage(element: IOHIDElementRef) -> u32;
-        fn IOHIDElementGetUsage(element: IOHIDElementRef) -> u32;
-        fn IOHIDElementGetDevice(element: IOHIDElementRef) -> IOHIDDeviceRef;
-        fn IOHIDDeviceGetService(device: IOHIDDeviceRef) -> u32;
-    }
-
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        static kAXTrustedCheckOptionPrompt: CFStringRef;
-        fn AXIsProcessTrusted() -> bool;
-        fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
-    }
-
-    static MAC_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
-    static HOOK_RUN_LOOP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-    static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-    static TAP_ACTIVE: AtomicBool = AtomicBool::new(false);
-    static TAP_HAS_KEYBOARD: AtomicBool = AtomicBool::new(false);
-    static HID_ACTIVE: AtomicBool = AtomicBool::new(false);
-    static APPKIT_MONITOR_ACTIVE: AtomicBool = AtomicBool::new(false);
-    static TAP_KEY_EVENTS: AtomicU64 = AtomicU64::new(0);
-    static HID_KEY_EVENTS: AtomicU64 = AtomicU64::new(0);
-    static APPKIT_KEY_EVENTS: AtomicU64 = AtomicU64::new(0);
-    static HID_DEVICE_COUNT: AtomicU64 = AtomicU64::new(0);
-    static SNAPSHOT_AX: AtomicBool = AtomicBool::new(false);
-    static SNAPSHOT_LISTEN: AtomicBool = AtomicBool::new(false);
-    static RECONNECT_REQUESTED: AtomicBool = AtomicBool::new(false);
-    static HID_RECONNECT_REQUESTED: AtomicBool = AtomicBool::new(false);
-    static LAST_TICK_WALL_MS: AtomicU64 = AtomicU64::new(0);
-    static MAC_WAKE_GEN: AtomicU64 = AtomicU64::new(0);
-    static LAST_SEEN_TAP_KEYS: AtomicU64 = AtomicU64::new(0);
-    static LAST_SEEN_HID_KEYS: AtomicU64 = AtomicU64::new(0);
-    static LAST_SEEN_APPKIT_KEYS: AtomicU64 = AtomicU64::new(0);
-    static LAST_STALL_RECONNECT_MS: AtomicU64 = AtomicU64::new(0);
 
     pub(super) fn wake_gen() -> u64 {
         MAC_WAKE_GEN.load(Ordering::Acquire)
@@ -5103,103 +4716,43 @@ pub mod macos_hook {
         unsafe { IsSecureEventInputEnabled() != 0 }
     }
 
-    /// Channel 3 (#63): Passive AppKit `NSEvent` global keyboard monitor backed purely by
-    /// Accessibility (`AXIsProcessTrusted`), rescuing keyboard capture on macOS 15/26 when
-    /// `ListenEvent` TCC lags behind or external Bluetooth keyboards bypass `IOHIDManager`.
-    fn ensure_appkit_keyboard_monitor() {
-        if !unsafe { AXIsProcessTrusted() } {
-            return;
-        }
-        if APPKIT_MONITOR_ACTIVE.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let Some(app) = MAC_APP_HANDLE.get() else {
-            APPKIT_MONITOR_ACTIVE.store(false, Ordering::Release);
-            return;
-        };
-        let queued = app.run_on_main_thread(|| {
-            let mask = NSEventMask::KeyDown | NSEventMask::KeyUp | NSEventMask::FlagsChanged;
-            let handler = RcBlock::new(|ev: NonNull<NSEvent>| {
-                let ev_ref = unsafe { ev.as_ref() };
-                let kc = ev_ref.keyCode();
-                let Some(vk) = macos_keycode_to_vk(kc) else {
-                    return;
-                };
-                let Some(tx) = HOOK_TX.get() else {
-                    return;
-                };
-                match ev_ref.r#type() {
-                    NSEventType::KeyDown => {
-                        APPKIT_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                        let _ = tx.try_send(RawHookMsg::KeyDown {
-                            vk,
-                            scan: kc as u32,
-                            source: KeySource::AppKit,
-                        });
-                    }
-                    NSEventType::KeyUp => {
-                        let _ = tx.try_send(RawHookMsg::KeyUp {
-                            vk,
-                            scan: kc as u32,
-                            source: KeySource::AppKit,
-                        });
-                    }
-                    NSEventType::FlagsChanged => {
-                        let flags = ev_ref.modifierFlags().0 as u64;
-                        let Some(is_down) = modifier_down(kc, flags) else {
-                            return;
-                        };
-                        if is_down {
-                            APPKIT_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                            let _ = tx.try_send(RawHookMsg::KeyDown {
-                                vk,
-                                scan: kc as u32,
-                                source: KeySource::AppKit,
-                            });
-                        } else {
-                            let _ = tx.try_send(RawHookMsg::KeyUp {
-                                vk,
-                                scan: kc as u32,
-                                source: KeySource::AppKit,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            });
-            if let Some(monitor) =
-                NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &handler)
-            {
-                std::mem::forget(monitor);
-            } else {
-                APPKIT_MONITOR_ACTIVE.store(false, Ordering::Release);
-            }
-        });
-        if queued.is_err() {
-            APPKIT_MONITOR_ACTIVE.store(false, Ordering::Release);
-        }
+    fn pointer_event_mask() -> NSEventMask {
+        NSEventMask(
+            POINTER_EVENTS
+                .iter()
+                .fold(0, |mask, event| mask | (1 << event.0)),
+        )
     }
 
     pub(super) fn start_input_listeners(app: AppHandle) {
-        let _ = MAC_APP_HANDLE.set(app);
-        install_wake_observers();
-        ensure_appkit_keyboard_monitor();
-        spawn_input_workers(run_event_tap_loop, run_hid_loop);
-    }
+        let _ = app.run_on_main_thread(|| {
+            install_wake_observers();
 
-    fn spawn_input_workers(
-        event_tap: impl FnOnce() + Send + 'static,
-        hid: impl FnOnce() + Send + 'static,
-    ) -> (JoinHandle<()>, JoinHandle<()>) {
-        // IOHIDManagerOpen/Close can block in a device driver. Keep that work off
-        // the run loop that delivers CGEventTap keyboard and mouse events.
-        (thread::spawn(event_tap), thread::spawn(hid))
+            let mask = pointer_event_mask();
+            let global = RcBlock::new(|event: NonNull<NSEvent>| {
+                dispatch_pointer_event(unsafe { event.as_ref() });
+            });
+            let local = RcBlock::new(|event: NonNull<NSEvent>| {
+                dispatch_pointer_event(unsafe { event.as_ref() });
+                event.as_ptr()
+            });
+
+            // The monitors are complementary. Keep both for the lifetime of the app.
+            // The local handler returns its event unchanged so WebView clicks, drags and scrolling still work.
+            std::mem::forget(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+                mask, &global,
+            ));
+            std::mem::forget(unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local)
+            });
+        });
     }
 
     fn install_wake_observers() {
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
-        let observer = RcBlock::new(|_: NonNull<NSNotification>| request_reconnect());
-        // NSWorkspace retains these capture-free callbacks for the lifetime of the app.
+        let observer = RcBlock::new(|_: NonNull<NSNotification>| {
+            MAC_WAKE_GEN.fetch_add(1, Ordering::Release);
+        });
         unsafe {
             for name in [
                 NSWorkspaceDidWakeNotification,
@@ -5216,180 +4769,72 @@ pub mod macos_hook {
         }
     }
 
-    fn request_reconnect() {
-        MAC_WAKE_GEN.fetch_add(1, Ordering::Release);
-        HID_RECONNECT_REQUESTED.store(true, Ordering::Release);
-        if RECONNECT_REQUESTED.swap(true, Ordering::AcqRel) {
+    fn record_pointer_device(event: &NSEvent) {
+        match event.subtype() {
+            NSEventSubtype::TabletPoint | NSEventSubtype::TabletProximity => {
+                super::record_pen_input();
+            }
+            _ => super::record_regular_mouse_input(),
+        }
+    }
+
+    fn dispatch_pointer_event(event: &NSEvent) {
+        let Some(tx) = HOOK_TX.get() else {
             return;
-        }
-        let rl = HOOK_RUN_LOOP.load(Ordering::Acquire);
-        if !rl.is_null() {
-            let stop = RcBlock::new(|| unsafe {
-                if RECONNECT_REQUESTED.swap(false, Ordering::AcqRel) {
-                    CFRunLoopStop(CFRunLoopGetCurrent());
-                }
-            });
-            // The worker owns this run loop for the lifetime of the app. Schedule cleanup
-            // on that same thread and wake it even when the watchdog has not fired.
-            unsafe {
-                CFRunLoopPerformBlock(rl, kCFRunLoopDefaultMode, &stop);
-                CFRunLoopWakeUp(rl);
-            }
-        }
-    }
-
-    #[derive(Debug, Clone)]
-    pub struct MacInputStatus {
-        pub accessibility: bool,
-        pub input_monitoring: bool,
-        pub tap_active: bool,
-        pub tap_has_keyboard: bool,
-        pub hid_active: bool,
-        pub hid_device_count: u64,
-        pub appkit_active: bool,
-        pub secure_input_enabled: bool,
-        pub tap_key_events: u64,
-        pub hid_key_events: u64,
-        pub appkit_key_events: u64,
-        pub key_events_received: u64,
-    }
-
-    fn wall_clock_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
-
-    fn detect_secure_input_owner() -> Option<String> {
-        let out = std::process::Command::new("/usr/sbin/ioreg")
-            .args(["-l", "-w", "0"])
-            .output()
-            .ok()?;
-        let pid = parse_macos_secure_input_pid(&String::from_utf8_lossy(&out.stdout))?;
-        let proc_name = std::process::Command::new("/bin/ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-        Some(match proc_name {
-            Some(name) => format!("{} (PID {})", name, pid),
-            None => format!("PID {}", pid),
-        })
-    }
-
-    pub fn get_macos_input_status() -> MacInputStatus {
-        MacInputStatus {
-            accessibility: unsafe { AXIsProcessTrusted() },
-            input_monitoring: unsafe { CGPreflightListenEventAccess() },
-            tap_active: TAP_ACTIVE.load(Ordering::Acquire),
-            tap_has_keyboard: TAP_HAS_KEYBOARD.load(Ordering::Acquire),
-            hid_active: HID_ACTIVE.load(Ordering::Acquire),
-            hid_device_count: HID_DEVICE_COUNT.load(Ordering::Acquire),
-            appkit_active: APPKIT_MONITOR_ACTIVE.load(Ordering::Acquire),
-            secure_input_enabled: unsafe { IsSecureEventInputEnabled() != 0 },
-            tap_key_events: TAP_KEY_EVENTS.load(Ordering::Relaxed),
-            hid_key_events: HID_KEY_EVENTS.load(Ordering::Relaxed),
-            appkit_key_events: APPKIT_KEY_EVENTS.load(Ordering::Relaxed),
-            key_events_received: KEY_EVENTS_RECEIVED.load(Ordering::Relaxed),
-        }
-    }
-
-    pub fn trigger_macos_reconnect() {
-        unsafe {
-            if !CGPreflightListenEventAccess() {
-                let _ = CGRequestListenEventAccess();
-            }
-        }
-        ensure_appkit_keyboard_monitor();
-        request_reconnect();
-    }
-
-    pub fn open_macos_privacy_pane(pane: &str) {
-        let url = match pane {
-            "input_monitoring" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-            }
-            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
         };
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        let message = match event.r#type() {
+            NSEventType::MouseMoved
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDragged => {
+                record_pointer_device(event);
+                let Some((x, y)) = cursor_pos_points() else {
+                    return;
+                };
+                RawHookMsg::MouseMove {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                }
+            }
+            NSEventType::LeftMouseDown => {
+                record_pointer_device(event);
+                RawHookMsg::MouseDown("left")
+            }
+            NSEventType::LeftMouseUp => RawHookMsg::MouseUp("left"),
+            NSEventType::RightMouseDown => RawHookMsg::MouseDown("right"),
+            NSEventType::RightMouseUp => RawHookMsg::MouseUp("right"),
+            NSEventType::OtherMouseDown if event.buttonNumber() == 2 => {
+                RawHookMsg::MouseDown("middle")
+            }
+            NSEventType::OtherMouseUp if event.buttonNumber() == 2 => {
+                RawHookMsg::MouseUp("middle")
+            }
+            NSEventType::ScrollWheel => {
+                let delta = resolve_macos_scroll_delta(
+                    event.deltaY().round() as i64,
+                    event.deltaX().round() as i64,
+                    event.scrollingDeltaY().round() as i64,
+                    event.scrollingDeltaX().round() as i64,
+                );
+                if delta == 0 {
+                    return;
+                }
+                RawHookMsg::MouseWheel(delta)
+            }
+            _ => return,
+        };
+        let _ = tx.try_send(message);
     }
 
-    pub fn show_macos_diagnostics_dialog() {
-        std::thread::spawn(|| {
-            let st = get_macos_input_status();
-            let ax_txt = if st.accessibility {
-                "已授权"
-            } else {
-                "未生效"
-            };
-            let listen_txt = if st.input_monitoring {
-                "已授权"
-            } else {
-                "未生效"
-            };
-            let tap_txt = if st.tap_active && st.tap_has_keyboard {
-                format!("运行中（已收 {} 次按键）", st.tap_key_events)
-            } else if st.tap_active {
-                "仅鼠标（缺少键盘权限）".to_string()
-            } else {
-                "未运行".to_string()
-            };
-            let hid_txt = if st.hid_active {
-                format!(
-                    "运行中（已识别 {} 台键盘，已收 {} 次按键）",
-                    st.hid_device_count, st.hid_key_events
-                )
-            } else {
-                "未运行（需输入监控权限）".to_string()
-            };
-            let appkit_txt = if st.appkit_active {
-                format!("运行中（已收 {} 次按键）", st.appkit_key_events)
-            } else {
-                "未运行（需辅助功能权限）".to_string()
-            };
-            let secure_txt = if st.secure_input_enabled {
-                match detect_secure_input_owner() {
-                    Some(owner) => format!("已锁定（被 {} 占用）", owner),
-                    None => "已锁定（其他应用开启了安全键盘输入）".to_string(),
-                }
-            } else {
-                "未锁定（正常）".to_string()
-            };
-            let tip = if !st.accessibility || !st.input_monitoring {
-                "若系统设置里开关亮着但这里显示「未生效」，说明更新版本后系统权限缓存过期：请直接点击托盘「重置旧权限并重新授权」，或在系统设置中先点「-」删除旧 KuroCat 再点「+」重新添加，然后完全退出并重开 KuroCat。"
-            } else if st.secure_input_enabled {
-                "检测到系统当前处于「安全键盘输入」锁定状态，macOS 会临时拦截所有全局键盘监听（常见于终端菜单开启了「安全键盘输入」、密码管理器或网银控件）。关闭对应应用或取消勾选后即可立即恢复。"
-            } else if st.key_events_received == 0 {
-                "权限均已生效！请先随便敲几下键盘测试；若刚刚才打开权限或使用外置蓝牙键盘/Karabiner 仍无响应，请先完全退出 KuroCat（托盘「退出」）再重新打开，以刷新 macOS 15/26 进程级输入监控令牌。"
-            } else {
-                "键盘监听工作正常！"
-            };
-
-            let msg = format!(
-                "辅助功能权限：{}\n输入监控权限：{}\nCGEventTap 通道：{}\nIOHIDManager 通道：{}\nAppKit 备用通道：{}\n安全键盘输入状态：{}\n累计全局按键：{} 次\n\n{}",
-                ax_txt,
-                listen_txt,
-                tap_txt,
-                hid_txt,
-                appkit_txt,
-                secure_txt,
-                st.key_events_received,
-                tip
-            );
-            let escaped = msg
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n");
-            let script = format!(
-                "display dialog \"{}\" with title \"KuroCat 键盘监听诊断\" buttons {{\"确定\"}} default button \"确定\"",
-                escaped
-            );
-            let _ = std::process::Command::new("osascript")
-                .args(["-e", &script])
-                .spawn();
-        });
+    pub fn seconds_since_last_pointer_input() -> f64 {
+        POINTER_EVENTS
+            .iter()
+            .map(|event| unsafe {
+                CGEventSourceSecondsSinceLastEventType(EVENT_SOURCE_COMBINED_SESSION, event.0 as u32)
+            })
+            .filter(|&seconds| seconds.is_finite() && seconds >= 0.0)
+            .reduce(f64::min)
+            .unwrap_or(0.0)
     }
 
     pub fn main_display_size() -> (f64, f64) {
@@ -5406,707 +4851,25 @@ pub mod macos_hook {
                 return None;
             }
             let pt = CGEventGetLocation(ev);
-            CFRelease(ev as *const c_void);
+            CFRelease(ev);
             Some((pt.x, pt.y))
         })
     }
 
-    const MACOS_BUNDLE_ID: &str = "com.kurocat.pet";
-
-    fn current_macos_app_bundle() -> Option<std::path::PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let mut cur = exe.as_path();
-        while let Some(parent) = cur.parent() {
-            if parent.extension().and_then(|s| s.to_str()) == Some("app") {
-                return Some(parent.to_path_buf());
-            }
-            cur = parent;
-        }
-        None
-    }
-
-    fn read_current_signing_identity() -> Option<String> {
-        let bundle = current_macos_app_bundle()?;
-        let out = std::process::Command::new("/usr/bin/codesign")
-            .args(["-d", "-r-", bundle.to_str()?])
-            .output()
-            .ok()?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        parse_macos_signing_identity(&combined)
-    }
-
-    fn run_tccutil_reset_services(services: &[&str]) {
-        if services.is_empty() {
-            return;
-        }
-        for service in services {
-            let _ = std::process::Command::new("/usr/bin/tccutil")
-                .args(["reset", service, MACOS_BUNDLE_ID])
-                .status();
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-
-    fn run_tccutil_reset_all() {
-        run_tccutil_reset_services(&["Accessibility", "ListenEvent"]);
-    }
-
-    /// Automatically purges stale broken TCC "ghost toggles" once after a signing identity change
-    /// (covers ad-hoc rebuilds AND migrating from legacy ad-hoc <= v5.1.2 to fixed certificate >= v5.1.3).
-    /// Only resets the specific service(s) that are currently untrusted so working grants are never wiped.
-    fn cleanup_stale_tcc_on_signature_change() {
-        let curr_sig = read_current_signing_identity();
-        let Some(ref sig_str) = curr_sig else {
-            return;
-        };
-
-        // Keep legacy filename `macos-adhoc-sig.txt` for seamless upgrade detection from <= v5.1.2
-        let marker_path = crate::config::app_data_dir().join("macos-adhoc-sig.txt");
-        let prev_sig = std::fs::read_to_string(&marker_path).ok();
-        let has_existing_settings = crate::config::config_path().is_file();
-        let (ax_trusted, listen_trusted) =
-            unsafe { (AXIsProcessTrusted(), CGPreflightListenEventAccess()) };
-
-        let to_reset = stale_macos_tcc_services_to_reset(
-            Some(sig_str.as_str()),
-            prev_sig.as_deref(),
-            has_existing_settings,
-            ax_trusted,
-            listen_trusted,
-        );
-        if !to_reset.is_empty() {
-            run_tccutil_reset_services(&to_reset);
-        }
-
-        if prev_sig.as_deref().map(str::trim) != Some(sig_str.as_str()) {
-            if let Some(parent) = marker_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&marker_path, sig_str);
-        }
-    }
-
-    /// Manual 1-click tray escape hatch: purges stale TCC entries and triggers fresh OS prompts.
-    pub fn reset_and_request_macos_permissions() {
-        std::thread::spawn(|| {
-            run_tccutil_reset_all();
-            request_permissions_once();
-            open_macos_privacy_pane("accessibility");
-            request_reconnect();
-        });
-    }
-
-    fn initialize_input_permissions() {
-        static INITIALIZED: Once = Once::new();
-        INITIALIZED.call_once(|| {
-            cleanup_stale_tcc_on_signature_change();
-            request_permissions_once();
-        });
-    }
-
-    fn request_permissions_once() {
-        unsafe {
-            if !AXIsProcessTrusted() {
-                let keys = [kAXTrustedCheckOptionPrompt as *const c_void];
-                let vals = [kCFBooleanTrue as *const c_void];
-                let opts = CFDictionaryCreate(
-                    std::ptr::null(),
-                    keys.as_ptr(),
-                    vals.as_ptr(),
-                    1,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                );
-                let _ = AXIsProcessTrustedWithOptions(opts);
-                if !opts.is_null() {
-                    CFRelease(opts as *const c_void);
-                }
-            }
-            if !CGPreflightListenEventAccess() {
-                let _ = CGRequestListenEventAccess();
-            }
-        }
-    }
-
-    extern "C" fn tap_callback(
-        _proxy: CGEventTapProxy,
-        event_type: CGEventType,
-        event: CGEventRef,
-        _user_info: *mut c_void,
-    ) -> CGEventRef {
-        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
-            || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
-        {
-            let tap = TAP_PORT.load(Ordering::Acquire);
-            if !tap.is_null() {
-                unsafe { CGEventTapEnable(tap, true) };
-            }
-            return event;
-        }
-
-        if let Some(tx) = HOOK_TX.get() {
-            unsafe {
-                match event_type {
-                    K_CG_EVENT_KEY_DOWN => {
-                        let kc =
-                            CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
-                        if let Some(vk) = macos_keycode_to_vk(kc) {
-                            TAP_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                            let _ = tx.try_send(RawHookMsg::KeyDown {
-                                vk,
-                                scan: kc as u32,
-                                source: KeySource::Primary,
-                            });
-                        }
-                    }
-                    K_CG_EVENT_KEY_UP => {
-                        let kc =
-                            CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
-                        if let Some(vk) = macos_keycode_to_vk(kc) {
-                            let _ = tx.try_send(RawHookMsg::KeyUp {
-                                vk,
-                                scan: kc as u32,
-                                source: KeySource::Primary,
-                            });
-                        }
-                    }
-                    K_CG_EVENT_FLAGS_CHANGED => {
-                        let kc =
-                            CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
-                        let flags = CGEventGetFlags(event);
-                        let Some(is_down) = modifier_down(kc, flags) else {
-                            return event;
-                        };
-                        if let Some(vk) = macos_keycode_to_vk(kc) {
-                            if is_down {
-                                TAP_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                                let _ = tx.try_send(RawHookMsg::KeyDown {
-                                    vk,
-                                    scan: kc as u32,
-                                    source: KeySource::Primary,
-                                });
-                            } else {
-                                let _ = tx.try_send(RawHookMsg::KeyUp {
-                                    vk,
-                                    scan: kc as u32,
-                                    source: KeySource::Primary,
-                                });
-                            }
-                        }
-                    }
-                    K_CG_EVENT_MOUSE_MOVED
-                    | K_CG_EVENT_LEFT_MOUSE_DRAGGED
-                    | K_CG_EVENT_RIGHT_MOUSE_DRAGGED => {
-                        // kCGMouseEventSubtype (3): 1 = TabletPoint, 2 = TabletProximity
-                        let subtype = CGEventGetIntegerValueField(event, 3);
-                        if subtype == 1 || subtype == 2 {
-                            crate::input_hook::record_pen_input();
-                        } else {
-                            crate::input_hook::record_regular_mouse_input();
-                        }
-                        let pt = CGEventGetLocation(event);
-                        let _ = tx.try_send(RawHookMsg::MouseMove {
-                            x: pt.x.round() as i32,
-                            y: pt.y.round() as i32,
-                        });
-                    }
-                    K_CG_EVENT_LEFT_MOUSE_DOWN => {
-                        let subtype = CGEventGetIntegerValueField(event, 3);
-                        if subtype == 1 || subtype == 2 {
-                            crate::input_hook::record_pen_input();
-                        } else {
-                            crate::input_hook::record_regular_mouse_input();
-                        }
-                        let _ = tx.try_send(RawHookMsg::MouseDown("left"));
-                    }
-                    K_CG_EVENT_LEFT_MOUSE_UP => {
-                        let _ = tx.try_send(RawHookMsg::MouseUp("left"));
-                    }
-                    K_CG_EVENT_RIGHT_MOUSE_DOWN => {
-                        let _ = tx.try_send(RawHookMsg::MouseDown("right"));
-                    }
-                    K_CG_EVENT_RIGHT_MOUSE_UP => {
-                        let _ = tx.try_send(RawHookMsg::MouseUp("right"));
-                    }
-                    K_CG_EVENT_OTHER_MOUSE_DOWN => {
-                        let _ = tx.try_send(RawHookMsg::MouseDown("middle"));
-                    }
-                    K_CG_EVENT_OTHER_MOUSE_UP => {
-                        let _ = tx.try_send(RawHookMsg::MouseUp("middle"));
-                    }
-                    K_CG_EVENT_SCROLL_WHEEL => {
-                        let axis1 = CGEventGetIntegerValueField(
-                            event,
-                            K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
-                        );
-                        let axis2 = CGEventGetIntegerValueField(
-                            event,
-                            K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS_2,
-                        );
-                        let point1 = CGEventGetIntegerValueField(
-                            event,
-                            K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
-                        );
-                        let point2 = CGEventGetIntegerValueField(
-                            event,
-                            K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
-                        );
-                        let delta = resolve_macos_scroll_delta(axis1, axis2, point1, point2);
-                        if delta != 0 {
-                            let _ = tx.try_send(RawHookMsg::MouseWheel(delta));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        event
-    }
-
-    extern "C" fn hid_device_matched_callback(
-        _context: *mut c_void,
-        _result: IOReturn,
-        _sender: *mut c_void,
-        _device: IOHIDDeviceRef,
-    ) {
-        HID_DEVICE_COUNT.fetch_add(1, Ordering::AcqRel);
-    }
-
-    extern "C" {
-        fn kurocat_mapped_modifier_usage(service: u32, usage: u32) -> u32;
-    }
-
-    thread_local! {
-        static MODIFIER_PRESSES: RefCell<ModifierPresses> = RefCell::default();
-    }
-
-    extern "C" fn hid_device_removed_callback(
-        _context: *mut c_void,
-        _result: IOReturn,
-        _sender: *mut c_void,
-        device: IOHIDDeviceRef,
-    ) {
-        if !device.is_null() {
-            let service = unsafe { IOHIDDeviceGetService(device) };
-            MODIFIER_PRESSES.with(|keys| keys.borrow_mut().remove_device(service));
-        }
-        let _ = HID_DEVICE_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-            Some(cur.saturating_sub(1))
-        });
-    }
-
-    extern "C" fn hid_input_callback(
-        _context: *mut c_void,
-        _result: IOReturn,
-        _sender: *mut c_void,
-        value: IOHIDValueRef,
-    ) {
-        if value.is_null() {
-            return;
-        }
-        unsafe {
-            // Apple IOKit requirement: never call IOHIDValueGetIntegerValue on multi-byte NKRO /
-            // vendor HID reports (> sizeof(CFIndex)), which external Bluetooth MK keyboards emit!
-            let len = IOHIDValueGetLength(value);
-            if len <= 0 || len > 8 {
-                return;
-            }
-            let elem = IOHIDValueGetElement(value);
-            if elem.is_null() {
-                return;
-            }
-            let page = IOHIDElementGetUsagePage(elem);
-            let usage = IOHIDElementGetUsage(elem);
-            let pressed = IOHIDValueGetIntegerValue(value) != 0;
-            let mapped = if page == K_HID_PAGE_KEYBOARD_OR_KEYPAD {
-                let logical_usage = if is_remappable_modifier(usage) {
-                    let device = IOHIDElementGetDevice(elem);
-                    if device.is_null() {
-                        usage
-                    } else {
-                        let service = IOHIDDeviceGetService(device);
-                        if service == 0 {
-                            usage
-                        } else {
-                            MODIFIER_PRESSES.with(|keys| {
-                                keys.borrow_mut().resolve(service, usage, pressed, || {
-                                    kurocat_mapped_modifier_usage(service, usage)
-                                })
-                            })
-                        }
-                    }
-                } else {
-                    usage
-                };
-                hid_usage_to_vk(logical_usage)
-            } else {
-                keyboard_action_vk(page, usage)
-            };
-            let Some(vk) = mapped else {
-                return;
-            };
-            if let Some(tx) = HOOK_TX.get() {
-                if pressed {
-                    HID_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
-                    let _ = tx.try_send(RawHookMsg::KeyDown {
-                        vk,
-                        scan: usage,
-                        source: KeySource::Hid,
-                    });
-                } else {
-                    let _ = tx.try_send(RawHookMsg::KeyUp {
-                        vk,
-                        scan: usage,
-                        source: KeySource::Hid,
-                    });
-                }
-            }
-        }
-    }
-
-    unsafe fn cf_string_from_str(s: &str) -> CFStringRef {
-        CFStringCreateWithBytes(
-            std::ptr::null(),
-            s.as_ptr(),
-            s.len() as isize,
-            K_CF_STRING_ENCODING_UTF8,
-            0,
-        )
-    }
-
-    unsafe fn make_hid_matching_dict(
-        page_key: &str,
-        usage_key: &str,
-        usage_page: i32,
-        usage: i32,
-    ) -> CFDictionaryRef {
-        let k_page = cf_string_from_str(page_key);
-        let k_usage = cf_string_from_str(usage_key);
-        let v_page = CFNumberCreate(
-            std::ptr::null(),
-            K_CF_NUMBER_SINT32_TYPE,
-            &usage_page as *const i32 as *const c_void,
-        );
-        let v_usage = CFNumberCreate(
-            std::ptr::null(),
-            K_CF_NUMBER_SINT32_TYPE,
-            &usage as *const i32 as *const c_void,
-        );
-        let keys = [k_page as *const c_void, k_usage as *const c_void];
-        let vals = [v_page, v_usage];
-        let dict = CFDictionaryCreate(
-            std::ptr::null(),
-            keys.as_ptr(),
-            vals.as_ptr(),
-            2,
-            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
-            &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
-        );
-        if !k_page.is_null() {
-            CFRelease(k_page);
-        }
-        if !k_usage.is_null() {
-            CFRelease(k_usage);
-        }
-        if !v_page.is_null() {
-            CFRelease(v_page);
-        }
-        if !v_usage.is_null() {
-            CFRelease(v_usage);
-        }
-        dict
-    }
-
-    /// Creates a non-exclusive read-only IOHIDManager subscribed to all Keyboard & Keypad
-    /// devices — matching BOTH DeviceUsage* and PrimaryUsage* so composite USB/Bluetooth
-    /// mechanical keyboards (#63) and Karabiner VirtualHIDKeyboard all attach cleanly.
-    unsafe fn start_hid_keyboard_listener(rl: CFRunLoopRef) -> IOHIDManagerRef {
-        let mgr = IOHIDManagerCreate(std::ptr::null(), K_IO_HID_OPTIONS_TYPE_NONE);
-        if mgr.is_null() {
-            return std::ptr::null_mut();
-        }
-        let d_kb = make_hid_matching_dict(
-            "DeviceUsagePage",
-            "DeviceUsage",
-            K_HID_PAGE_GENERIC_DESKTOP,
-            K_HID_USAGE_GD_KEYBOARD,
-        );
-        let d_kp = make_hid_matching_dict(
-            "DeviceUsagePage",
-            "DeviceUsage",
-            K_HID_PAGE_GENERIC_DESKTOP,
-            K_HID_USAGE_GD_KEYPAD,
-        );
-        let p_kb = make_hid_matching_dict(
-            "PrimaryUsagePage",
-            "PrimaryUsage",
-            K_HID_PAGE_GENERIC_DESKTOP,
-            K_HID_USAGE_GD_KEYBOARD,
-        );
-        let p_kp = make_hid_matching_dict(
-            "PrimaryUsagePage",
-            "PrimaryUsage",
-            K_HID_PAGE_GENERIC_DESKTOP,
-            K_HID_USAGE_GD_KEYPAD,
-        );
-        if !d_kb.is_null() && !d_kp.is_null() && !p_kb.is_null() && !p_kp.is_null() {
-            let dicts = [
-                d_kb as *const c_void,
-                d_kp as *const c_void,
-                p_kb as *const c_void,
-                p_kp as *const c_void,
-            ];
-            let arr = CFArrayCreate(
-                std::ptr::null(),
-                dicts.as_ptr(),
-                dicts.len() as isize,
-                &kCFTypeArrayCallBacks as *const u8 as *const c_void,
-            );
-            if !arr.is_null() {
-                IOHIDManagerSetDeviceMatchingMultiple(mgr, arr);
-                CFRelease(arr);
-            }
-        }
-        for d in [d_kb, d_kp, p_kb, p_kp] {
-            if !d.is_null() {
-                CFRelease(d);
-            }
-        }
-
-        HID_DEVICE_COUNT.store(0, Ordering::Release);
-        IOHIDManagerRegisterDeviceMatchingCallback(
-            mgr,
-            Some(hid_device_matched_callback),
-            std::ptr::null_mut(),
-        );
-        IOHIDManagerRegisterDeviceRemovalCallback(
-            mgr,
-            Some(hid_device_removed_callback),
-            std::ptr::null_mut(),
-        );
-        IOHIDManagerRegisterInputValueCallback(mgr, Some(hid_input_callback), std::ptr::null_mut());
-        IOHIDManagerScheduleWithRunLoop(mgr, rl, kCFRunLoopCommonModes);
-
-        let ret = IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
-        match classify_hid_manager_open_result(ret) {
-            HidManagerOpenDisposition::Opened => mgr,
-            HidManagerOpenDisposition::PartialExclusiveAccess => {
-                // Another driver (e.g. Karabiner-Elements) holds an exclusive seize on one
-                // physical keyboard. Apple's IOHIDManager still keeps all non-seized keyboards
-                // open; do NOT tear down and hammer IOServiceOpen in a retry loop (#212).
-                eprintln!(
-                    "[kurocat] macOS IOHIDManager opened with partial exclusive access (0x{:x}); keeping non-seized keyboards active",
-                    ret as u32
-                );
-                mgr
-            }
-            HidManagerOpenDisposition::Failed => {
-                // Always close the manager even on non-zero return: IOHIDManagerOpen can partially
-                // open some matched HID interfaces before failing on another, and skipping
-                // IOHIDManagerClose leaks IOHIDLibUserClient handles (#212).
-                IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
-                IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
-                IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
-                IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
-                let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
-                CFRelease(mgr as *const c_void);
-                std::ptr::null_mut()
-            }
-        }
-    }
-
-    fn sleep_hid_backoff_interruptible(secs: u64) {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < deadline {
-            if HID_RECONNECT_REQUESTED.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-    }
-
-    fn run_hid_loop() {
-        initialize_input_permissions();
-        if is_macos_hid_keyboard_disabled_env(std::env::var("KUROCAT_MACOS_DISABLE_HID").ok().as_deref()) {
-            eprintln!(
-                "[kurocat] macOS IOHIDManager keyboard channel disabled via KUROCAT_MACOS_DISABLE_HID; using CGEventTap + AppKit"
-            );
-            return;
-        }
-        // A single worker owns the HID manager, even if opening a device is slow.
-        // Other notifications can request a reconnect without spawning more workers.
-        unsafe {
-            let rl = CFRunLoopGetCurrent();
-            let mut consec_failures: u32 = 0;
-            loop {
-                HID_RECONNECT_REQUESTED.store(false, Ordering::Release);
-                if !CGPreflightListenEventAccess() {
-                    consec_failures = 0;
-                    thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-
-                let mgr = start_hid_keyboard_listener(rl);
-                if mgr.is_null() {
-                    consec_failures = consec_failures.saturating_add(1);
-                    let wait_secs = hid_open_retry_backoff_secs(consec_failures);
-                    sleep_hid_backoff_interruptible(wait_secs);
-                    continue;
-                }
-                let started_at = Instant::now();
-                let mut explicit_reconnect = false;
-                HID_ACTIVE.store(true, Ordering::Release);
-                while CGPreflightListenEventAccess() {
-                    if HID_RECONNECT_REQUESTED.swap(false, Ordering::AcqRel) {
-                        explicit_reconnect = true;
-                        break;
-                    }
-                    if CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2.0, 0)
-                        == K_CF_RUN_LOOP_RUN_FINISHED
-                    {
-                        break;
-                    }
-                }
-                HID_ACTIVE.store(false, Ordering::Release);
-                HID_DEVICE_COUNT.store(0, Ordering::Release);
-                MODIFIER_PRESSES.with(|keys| *keys.borrow_mut() = ModifierPresses::default());
-                IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
-                IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
-                IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
-                IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
-                let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
-                CFRelease(mgr);
-
-                if explicit_reconnect || started_at.elapsed() >= Duration::from_secs(5) {
-                    consec_failures = 0;
-                    thread::sleep(Duration::from_millis(500));
-                } else {
-                    consec_failures = consec_failures.saturating_add(1);
-                    let wait_secs = hid_open_retry_backoff_secs(consec_failures);
-                    sleep_hid_backoff_interruptible(wait_secs);
-                }
-            }
-        }
-    }
-
-    /// Periodic self-healing watchdog running on the exact same CFRunLoop thread.
-    /// Automatically tears down & rebuilds listeners when:
-    /// 1. The user grants Input Monitoring or Accessibility after launch (no restart needed!)
-    /// 2. A long gap suggests sleep, as a fallback for missed workspace notifications
-    /// 3. The CGEventTap gets disabled and cannot be re-enabled in place
-    /// 4. The user clicks "重新连接键盘监听" in the menu bar
-    extern "C" fn health_timer_callback(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
-        unsafe {
-            let now_ms = wall_clock_ms();
-            let prev_ms = LAST_TICK_WALL_MS.swap(now_ms, Ordering::AcqRel);
-            let woke_from_sleep = prev_ms > 0 && now_ms.saturating_sub(prev_ms) > 12_000;
-            if woke_from_sleep {
-                MAC_WAKE_GEN.fetch_add(1, Ordering::Release);
-                HID_RECONNECT_REQUESTED.store(true, Ordering::Release);
-            }
-
-            let ax_now = AXIsProcessTrusted();
-            let listen_now = CGPreflightListenEventAccess();
-            let ax_upgraded = !SNAPSHOT_AX.load(Ordering::Acquire) && ax_now;
-            let listen_upgraded = !SNAPSHOT_LISTEN.load(Ordering::Acquire) && listen_now;
-            let reconnect_requested = RECONNECT_REQUESTED.swap(false, Ordering::AcqRel);
-
-            let tap = TAP_PORT.load(Ordering::Acquire);
-            let mut tap_dead = false;
-            if !tap.is_null() {
-                if !CGEventTapIsEnabled(tap) {
-                    CGEventTapEnable(tap, true);
-                    if !CGEventTapIsEnabled(tap) {
-                        tap_dead = true;
-                    }
-                }
-            } else if ax_now || listen_now {
-                tap_dead = true;
-            }
-
-            // Cross-channel silent stall watchdog (mirrors Windows Signal-1/2 concept):
-            // if HID or AppKit delivers live keystrokes while CGEventTap reports enabled yet
-            // stays completely silent (and SecureEventInput is NOT active), rebuild the tap.
-            let cur_tap_keys = TAP_KEY_EVENTS.load(Ordering::Relaxed);
-            let cur_hid_keys = HID_KEY_EVENTS.load(Ordering::Relaxed);
-            let cur_appkit_keys = APPKIT_KEY_EVENTS.load(Ordering::Relaxed);
-            let prev_tap_keys = LAST_SEEN_TAP_KEYS.swap(cur_tap_keys, Ordering::Relaxed);
-            let prev_hid_keys = LAST_SEEN_HID_KEYS.swap(cur_hid_keys, Ordering::Relaxed);
-            let prev_appkit_keys = LAST_SEEN_APPKIT_KEYS.swap(cur_appkit_keys, Ordering::Relaxed);
-            let tap_delta = cur_tap_keys.saturating_sub(prev_tap_keys);
-            let other_delta = cur_hid_keys
-                .saturating_sub(prev_hid_keys)
-                .saturating_add(cur_appkit_keys.saturating_sub(prev_appkit_keys));
-            if !tap_dead
-                && !tap.is_null()
-                && TAP_HAS_KEYBOARD.load(Ordering::Acquire)
-                && IsSecureEventInputEnabled() == 0
-                && tap_delta == 0
-                && other_delta >= 3
-            {
-                let last_stall = LAST_STALL_RECONNECT_MS.load(Ordering::Relaxed);
-                if now_ms.saturating_sub(last_stall) >= 30_000 {
-                    LAST_STALL_RECONNECT_MS.store(now_ms, Ordering::Relaxed);
-                    tap_dead = true;
-                }
-            }
-
-            TAP_ACTIVE.store(!tap.is_null() && !tap_dead, Ordering::Release);
-
-            if ax_now && !APPKIT_MONITOR_ACTIVE.load(Ordering::Acquire) {
-                ensure_appkit_keyboard_monitor();
-            }
-            if ax_upgraded || listen_upgraded {
-                HID_RECONNECT_REQUESTED.store(true, Ordering::Release);
-            }
-            if reconnect_requested || ax_upgraded || listen_upgraded || woke_from_sleep || tap_dead {
-                CFRunLoopStop(CFRunLoopGetCurrent());
-            }
-        }
-    }
-
-    // kCGEventSourceStateCombinedSessionState = 0; works without Accessibility / Input Monitoring
-    // permissions so macOS users can always hold Option or drag the pet reliably.
-    const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE: i32 = 0;
-    const K_CG_ANY_INPUT_EVENT_TYPE: u32 = u32::MAX;
-    const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
-    const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
-    const K_CG_MOUSE_BUTTON_CENTER: u32 = 2;
-
-    /// Zero-allocation CoreGraphics idle time since the last keyboard/mouse/scroll/trackpad event
-    /// across the combined session (works without Accessibility or Input Monitoring permissions).
-    pub fn seconds_since_last_input() -> f64 {
-        let secs = unsafe {
-            CGEventSourceSecondsSinceLastEventType(
-                K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE,
-                K_CG_ANY_INPUT_EVENT_TYPE,
-            )
-        };
-        if secs.is_finite() && secs >= 0.0 {
-            secs
-        } else {
-            0.0
-        }
-    }
-
     pub fn is_alt_pressed() -> bool {
-        let flags = unsafe { CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE) };
+        let flags = unsafe { CGEventSourceFlagsState(EVENT_SOURCE_COMBINED_SESSION) };
         (flags & FLAG_OPTION) != 0
     }
 
     pub fn is_ctrl_pressed() -> bool {
-        let flags = unsafe { CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE) };
+        let flags = unsafe { CGEventSourceFlagsState(EVENT_SOURCE_COMBINED_SESSION) };
         (flags & FLAG_CONTROL) != 0
     }
 
     pub fn is_left_mouse_down() -> bool {
         unsafe {
             CGEventSourceButtonState(
-                K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE,
+                EVENT_SOURCE_COMBINED_SESSION,
                 K_CG_MOUSE_BUTTON_LEFT,
             )
         }
@@ -6115,7 +4878,7 @@ pub mod macos_hook {
     pub fn is_middle_mouse_down() -> bool {
         unsafe {
             CGEventSourceButtonState(
-                K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE,
+                EVENT_SOURCE_COMBINED_SESSION,
                 K_CG_MOUSE_BUTTON_CENTER,
             )
         }
@@ -6128,222 +4891,21 @@ pub mod macos_hook {
             2 => K_CG_MOUSE_BUTTON_CENTER,
             _ => return false,
         };
-        unsafe { CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE, btn) }
-    }
-
-    fn run_event_tap_loop() {
-        let rl = unsafe { CFRunLoopGetCurrent() };
-        HOOK_RUN_LOOP.store(rl, Ordering::Release);
-        initialize_input_permissions();
-
-        let mouse_mask: CGEventMask = (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
-            | (1u64 << K_CG_EVENT_LEFT_MOUSE_UP)
-            | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
-            | (1u64 << K_CG_EVENT_RIGHT_MOUSE_UP)
-            | (1u64 << K_CG_EVENT_MOUSE_MOVED)
-            | (1u64 << K_CG_EVENT_LEFT_MOUSE_DRAGGED)
-            | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DRAGGED)
-            | (1u64 << K_CG_EVENT_SCROLL_WHEEL)
-            | (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN)
-            | (1u64 << K_CG_EVENT_OTHER_MOUSE_UP);
-
-        let full_mask: CGEventMask = mouse_mask
-            | (1u64 << K_CG_EVENT_KEY_DOWN)
-            | (1u64 << K_CG_EVENT_KEY_UP)
-            | (1u64 << K_CG_EVENT_FLAGS_CHANGED);
-
-        loop {
-            unsafe {
-                let ax_ok = AXIsProcessTrusted();
-                let listen_ok = CGPreflightListenEventAccess();
-                if !ax_ok && !listen_ok {
-                    TAP_PORT.store(std::ptr::null_mut(), Ordering::Release);
-                    TAP_HAS_KEYBOARD.store(false, Ordering::Release);
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-
-                SNAPSHOT_AX.store(ax_ok, Ordering::Release);
-                SNAPSHOT_LISTEN.store(listen_ok, Ordering::Release);
-                LAST_TICK_WALL_MS.store(wall_clock_ms(), Ordering::Release);
-                if ax_ok {
-                    ensure_appkit_keyboard_monitor();
-                }
-
-                // Channel 1 (#63): CGEventTap (mouse + keyboard).
-                // On macOS 15/26, a LISTEN_ONLY tap can succeed for mouse events while silently
-                // dropping keyboard events when ListenEvent TCC lags behind Accessibility or on
-                // external Bluetooth keyboards. When Accessibility is granted, prefer an
-                // Accessibility-backed HID-level pass-through tap (our callback only does an O(1)
-                // non-blocking channel send), then fall back to Session / ListenOnly / mouse-only.
-                let mut tap_has_kb = true;
-                let mut tap: CFMachPortRef = std::ptr::null_mut();
-                let attempts: &[(u32, u32)] = if ax_ok {
-                    &[
-                        (K_CG_HID_EVENT_TAP, K_CG_EVENT_TAP_OPTION_DEFAULT),
-                        (K_CG_SESSION_EVENT_TAP, K_CG_EVENT_TAP_OPTION_DEFAULT),
-                        (K_CG_HID_EVENT_TAP, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY),
-                        (K_CG_SESSION_EVENT_TAP, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY),
-                    ]
-                } else {
-                    &[
-                        (K_CG_HID_EVENT_TAP, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY),
-                        (K_CG_SESSION_EVENT_TAP, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY),
-                        (K_CG_SESSION_EVENT_TAP, K_CG_EVENT_TAP_OPTION_DEFAULT),
-                    ]
-                };
-                for &(loc, opt) in attempts {
-                    tap = CGEventTapCreate(
-                        loc,
-                        K_CG_HEAD_INSERT_EVENT_TAP,
-                        opt,
-                        full_mask,
-                        tap_callback,
-                        std::ptr::null_mut(),
-                    );
-                    if !tap.is_null() {
-                        break;
-                    }
-                }
-                if tap.is_null() {
-                    tap_has_kb = false;
-                    tap = CGEventTapCreate(
-                        K_CG_SESSION_EVENT_TAP,
-                        K_CG_HEAD_INSERT_EVENT_TAP,
-                        K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
-                        mouse_mask,
-                        tap_callback,
-                        std::ptr::null_mut(),
-                    );
-                }
-
-                let mut tap_src: CFRunLoopSourceRef = std::ptr::null_mut();
-                if !tap.is_null() {
-                    tap_src = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
-                    if !tap_src.is_null() {
-                        TAP_PORT.store(tap, Ordering::Release);
-                        TAP_HAS_KEYBOARD.store(tap_has_kb, Ordering::Release);
-                        CFRunLoopAddSource(rl, tap_src, kCFRunLoopCommonModes);
-                        CGEventTapEnable(tap, true);
-                        TAP_ACTIVE.store(CGEventTapIsEnabled(tap), Ordering::Release);
-                    } else {
-                        CFMachPortInvalidate(tap);
-                        CFRelease(tap as *const c_void);
-                        tap = std::ptr::null_mut();
-                        TAP_PORT.store(std::ptr::null_mut(), Ordering::Release);
-                        TAP_HAS_KEYBOARD.store(false, Ordering::Release);
-                    }
-                } else {
-                    TAP_PORT.store(std::ptr::null_mut(), Ordering::Release);
-                    TAP_HAS_KEYBOARD.store(false, Ordering::Release);
-                }
-
-                if tap.is_null() {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-
-                // 2-second watchdog timer on the same RunLoop for zero-restart permission upgrades & sleep recovery
-                let timer = CFRunLoopTimerCreate(
-                    std::ptr::null(),
-                    CFAbsoluteTimeGetCurrent() + 2.0,
-                    2.0,
-                    0,
-                    0,
-                    health_timer_callback,
-                    std::ptr::null_mut(),
-                );
-                if !timer.is_null() {
-                    CFRunLoopAddTimer(rl, timer, kCFRunLoopCommonModes);
-                }
-
-                CFRunLoopRun();
-
-                // Clean teardown before re-initializing
-                if !timer.is_null() {
-                    CFRunLoopTimerInvalidate(timer);
-                    CFRelease(timer as *const c_void);
-                }
-                if !tap.is_null() {
-                    TAP_ACTIVE.store(false, Ordering::Release);
-                    TAP_PORT.store(std::ptr::null_mut(), Ordering::Release);
-                    TAP_HAS_KEYBOARD.store(false, Ordering::Release);
-                    if !tap_src.is_null() {
-                        CFRunLoopRemoveSource(rl, tap_src, kCFRunLoopCommonModes);
-                        CFRelease(tap_src as *const c_void);
-                    }
-                    CFMachPortInvalidate(tap);
-                    CFRelease(tap as *const c_void);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        unsafe { CGEventSourceButtonState(EVENT_SOURCE_COMBINED_SESSION, btn) }
     }
 
     #[cfg(test)]
-    mod wake_tests {
+    mod tests {
         use super::*;
-        use std::sync::mpsc;
-
-        extern "C" fn keep_run_loop_open(_: CFRunLoopTimerRef, _: *mut c_void) {}
 
         #[test]
-        fn workspace_resume_reconnects_event_tap_while_hid_open_is_blocked() {
-            install_wake_observers();
-            let center = NSWorkspace::sharedWorkspace().notificationCenter();
-            for name in unsafe {
-                [
-                    NSWorkspaceDidWakeNotification,
-                    NSWorkspaceScreensDidWakeNotification,
-                    NSWorkspaceSessionDidBecomeActiveNotification,
-                ]
-            } {
-                unsafe { center.postNotificationName_object(name, None) };
-                assert!(RECONNECT_REQUESTED.swap(false, Ordering::AcqRel), "{name}");
-                assert!(HID_RECONNECT_REQUESTED.swap(false, Ordering::AcqRel), "{name}");
-            }
-
-            let (tap_ready, wait_for_tap) = mpsc::channel();
-            let (tap_result, wait_for_result) = mpsc::channel();
-            let (hid_opening, wait_for_hid) = mpsc::channel();
-            let (unblock_hid, wait_to_unblock) = mpsc::channel();
-            let (tap, hid) = spawn_input_workers(
-                move || unsafe {
-                    let rl = CFRunLoopGetCurrent();
-                    let timer = CFRunLoopTimerCreate(
-                        std::ptr::null(),
-                        CFAbsoluteTimeGetCurrent() + 10.0,
-                        0.0,
-                        0,
-                        0,
-                        keep_run_loop_open,
-                        std::ptr::null_mut(),
-                    );
-                    assert!(!timer.is_null());
-                    CFRunLoopAddTimer(rl, timer, kCFRunLoopDefaultMode);
-                    HOOK_RUN_LOOP.store(rl, Ordering::Release);
-                    tap_ready.send(()).unwrap();
-                    let result = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 3.0, 0);
-                    HOOK_RUN_LOOP.store(std::ptr::null_mut(), Ordering::Release);
-                    CFRunLoopTimerInvalidate(timer);
-                    CFRelease(timer);
-                    tap_result.send(result).unwrap();
-                },
-                move || {
-                    hid_opening.send(()).unwrap();
-                    let _ = wait_to_unblock.recv();
-                },
-            );
-            wait_for_hid.recv_timeout(Duration::from_secs(3)).unwrap();
-            wait_for_tap.recv_timeout(Duration::from_secs(3)).unwrap();
-            unsafe { center.postNotificationName_object(NSWorkspaceDidWakeNotification, None) };
-            let result = wait_for_result.recv_timeout(Duration::from_secs(2));
-            unblock_hid.send(()).unwrap();
-            tap.join().unwrap();
-            hid.join().unwrap();
-            const K_CF_RUN_LOOP_RUN_STOPPED: i32 = 2;
-            assert_eq!(result.unwrap(), K_CF_RUN_LOOP_RUN_STOPPED);
-            assert!(HID_RECONNECT_REQUESTED.swap(false, Ordering::AcqRel));
+        fn macos_monitor_subscribes_to_pointer_events_without_keyboard_events() {
+            let mask = pointer_event_mask();
+            assert!(mask.contains(NSEventMask::MouseMoved | NSEventMask::ScrollWheel));
+            assert!(mask.contains(NSEventMask::LeftMouseDown | NSEventMask::RightMouseUp));
+            assert!(!mask.intersects(
+                NSEventMask::KeyDown | NSEventMask::KeyUp | NSEventMask::FlagsChanged
+            ));
         }
     }
 }
@@ -8984,13 +7546,6 @@ mod tests {
         assert_eq!(hid_open_retry_backoff_secs(5), 30);
         assert_eq!(hid_open_retry_backoff_secs(10), 60);
 
-        assert!(!is_macos_hid_keyboard_disabled_env(None));
-        assert!(!is_macos_hid_keyboard_disabled_env(Some("")));
-        assert!(!is_macos_hid_keyboard_disabled_env(Some("0")));
-        assert!(!is_macos_hid_keyboard_disabled_env(Some("false")));
-        assert!(is_macos_hid_keyboard_disabled_env(Some("1")));
-        assert!(is_macos_hid_keyboard_disabled_env(Some(" true ")));
-        assert!(is_macos_hid_keyboard_disabled_env(Some("ON")));
     }
 
     #[test]
@@ -9047,74 +7602,6 @@ mod tests {
         assert!(dedup.on_key_up(0x44, KeySource::AppKit));
         assert!(!dedup.on_key_up(0x44, KeySource::Primary));
         assert!(!dedup.on_key_up(0x44, KeySource::Hid));
-    }
-
-    #[test]
-    fn parses_macos_secure_input_pid_from_ioreg_output() {
-        let sample = r#"
-          | "IOConsoleUsers" = ({"kCGSSessionUserNameKey"="alice","kCGSSessionSecureInputPID"=4821,"kCGSSessionOnConsoleKey"=Yes})
-        "#;
-        assert_eq!(parse_macos_secure_input_pid(sample), Some(4821));
-        assert_eq!(parse_macos_secure_input_pid("no secure input here"), None);
-        assert_eq!(parse_macos_secure_input_pid("kCGSSessionSecureInputPID = 0"), None);
-    }
-
-    #[test]
-    fn parses_macos_signing_identities_across_adhoc_self_signed_and_dev_id() {
-        let universal_adhoc = "Executable=/Applications/KuroCat.app/Contents/MacOS/KuroCat\n\
-            designated => cdhash H\"c5869ec4f5a71deee3cb204dc12605e18d490ce6\" or cdhash H\"263fe7dab4d157a259f8eded6c69135e7c1658ac\"";
-        assert_eq!(
-            parse_macos_signing_identity(universal_adhoc).as_deref(),
-            Some("cdhash:263fe7dab4d157a259f8eded6c69135e7c1658ac|c5869ec4f5a71deee3cb204dc12605e18d490ce6")
-        );
-
-        let self_signed = "Executable=/Applications/KuroCat.app/Contents/MacOS/KuroCat\n\
-            designated => identifier \"com.kurocat.pet\" and certificate leaf = H\"fca9bb6eaaea21c57d42d91e14540d7f576682a3\"";
-        assert_eq!(
-            parse_macos_signing_identity(self_signed).as_deref(),
-            Some("cert:fca9bb6eaaea21c57d42d91e14540d7f576682a3")
-        );
-
-        let dev_id = "Executable=/Applications/KuroCat.app/Contents/MacOS/KuroCat\n\
-            designated => identifier \"com.kurocat.pet\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\"";
-        assert_eq!(
-            parse_macos_signing_identity(dev_id).as_deref(),
-            Some("dr:identifier \"com.kurocat.pet\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\"")
-        );
-
-        assert_eq!(parse_macos_signing_identity("code object is not signed at all"), None);
-    }
-
-    #[test]
-    fn stale_macos_tcc_auto_reset_handles_adhoc_to_cert_and_preserves_working_grants() {
-        let adhoc_old = "cdhash:1111111111111111";
-        let adhoc_new = "cdhash:2222222222222222";
-        let fixed_cert = "cert:fca9bb6eaaea21c57d42d91e14540d7f576682a3";
-
-        // Unknown / unsigned -> NEVER reset
-        assert!(stale_macos_tcc_services_to_reset(None, Some(adhoc_old), true, false, false).is_empty());
-        // Both permissions already working -> NEVER reset
-        assert!(stale_macos_tcc_services_to_reset(Some(fixed_cert), Some(adhoc_old), true, true, true).is_empty());
-        // Same cert upgrade (e.g. v5.1.4 -> v5.2.0) -> NEVER reset even if user declined
-        assert!(stale_macos_tcc_services_to_reset(Some(fixed_cert), Some(fixed_cert), true, false, false).is_empty());
-        // Ad-hoc -> fixed cert migration with both ghost-toggled -> resets BOTH once
-        assert_eq!(
-            stale_macos_tcc_services_to_reset(Some(fixed_cert), Some(adhoc_old), true, false, false),
-            vec!["Accessibility", "ListenEvent"]
-        );
-        // Partial working grant (e.g. v5.1.3 user already re-granted Accessibility, not ListenEvent)
-        // -> resets ONLY ListenEvent and NEVER wipes working Accessibility!
-        assert_eq!(
-            stale_macos_tcc_services_to_reset(Some(fixed_cert), None, true, true, false),
-            vec!["ListenEvent"]
-        );
-        // Ad-hoc rebuild with only ListenEvent working -> resets ONLY Accessibility
-        assert_eq!(
-            stale_macos_tcc_services_to_reset(Some(adhoc_new), Some(adhoc_old), true, false, true),
-            vec!["Accessibility"]
-        );
-        // Brand-new fresh install (no settings.json, no marker) -> no stale entries to reset
-        assert!(stale_macos_tcc_services_to_reset(Some(fixed_cert), None, false, false, false).is_empty());
     }
 
     #[test]

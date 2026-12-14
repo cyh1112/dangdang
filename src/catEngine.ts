@@ -20,7 +20,7 @@ import {
 } from './trackpad';
 import { catAudio, sampleTailYowlMouth } from './audio';
 import { t } from './i18n';
-import { resolveCustomSkin, type CatSkinConfig, type ResolvedSkin } from './catSkins';
+import { BLACK_CAT_EYES, resolveCustomSkin, type CatSkinConfig, type ResolvedSkin } from './catSkins';
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 import { AnimeChibi2DRenderer } from './animeChibi2dRenderer';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
@@ -334,6 +334,8 @@ export class KuroCatEngine {
   private elapsed = 0;
 
   public showKeyBubbles = true;
+  private readonly keyboardVisible: boolean;
+  private readonly mousePropVisible: boolean;
   public privacyMode = false;
   public onAfterRender: (() => void) | null = null;
   /** Invoked inside the 2D fishing cat-space transform (with catShiftY applied) before fishing head overlay & foreground. */
@@ -380,6 +382,10 @@ export class KuroCatEngine {
   private get padTravel(): number {
     return this.pad.pressed || this.mouseLeftDown || this.mouseRightDown ? 0.8 : 0;
   }
+  private get hasDeskPointer(): boolean {
+    return this.mousePropVisible || this.pad.enabled || this.tabletActive;
+  }
+
   public setTrackpad(enabled: boolean): void {
     if (this.pad.enabled === enabled) return;
     this.pad.setEnabled(enabled);
@@ -1250,7 +1256,7 @@ export class KuroCatEngine {
   public hitTestKeyAtClientPoint(clientX: number, clientY: number): KeySpec | null {
     if (
       !this.tailPickerActive &&
-      (this.privacyMode || this.gamepadActive || this.peekAmount > 0.35 || this.isDragging)
+      (!this.keyboardVisible || this.privacyMode || this.gamepadActive || this.peekAmount > 0.35 || this.isDragging)
     ) {
       return null;
     }
@@ -2300,7 +2306,7 @@ export class KuroCatEngine {
       this.gamepadActive && !this.privacyMode && this.peekAmount < 0.22
         ? this.computeGamepad2DLimbs()
         : null;
-    const mouseAllowed = this.mouseVisible && !this.gamepadActive;
+    const mouseAllowed = this.hasDeskPointer && this.mouseVisible && !this.gamepadActive;
     return {
       logicalW: this.logicalW,
       kbCenterX: this.kbCenterX,
@@ -2662,9 +2668,16 @@ export class KuroCatEngine {
 
   constructor(
     canvas: HTMLCanvasElement,
-    options?: { embedded?: boolean; allowDeepSleepFreeze?: boolean },
+    options?: {
+      embedded?: boolean;
+      allowDeepSleepFreeze?: boolean;
+      keyboardVisible?: boolean;
+      mousePropVisible?: boolean;
+    },
   ) {
     this.canvas = canvas;
+    this.keyboardVisible = options?.keyboardVisible !== false;
+    this.mousePropVisible = options?.mousePropVisible !== false;
     this.embedded = Boolean(options?.embedded);
     this.allowDeepSleepFreeze =
       options?.allowDeepSleepFreeze !== undefined ? Boolean(options.allowDeepSleepFreeze) : !this.embedded;
@@ -3992,7 +4005,7 @@ export class KuroCatEngine {
   }
 
   public onKeyDown(vk: number, repeat = false, fromDirectClick = false, synthetic = false): void {
-    if (this.fishing2dHook) return;
+    if (!this.keyboardVisible || this.fishing2dHook) return;
     if (this.privacyMode) {
       if (!repeat && !synthetic) this.onPrivacyTyping();
       return;
@@ -4294,6 +4307,7 @@ export class KuroCatEngine {
     if (!this.embedded) {
       this.recordPointerSpeed(nx, ny, now);
     }
+    if (!this.hasDeskPointer) return;
     if (this.pad.enabled && !this.tabletActive) {
       this.pad.onPointerMove(nx, ny, now);
     }
@@ -4379,6 +4393,7 @@ export class KuroCatEngine {
       this.spawnMouseBadge('middle', now);
     }
 
+    if (!this.hasDeskPointer) return;
     this.lastMouseMoveAt = now;
     this.lastMouseClickAt = now;
     this.dafeiyu.resetLeftHandForMouse();
@@ -4417,6 +4432,7 @@ export class KuroCatEngine {
       this.foundationKnobAngle = (this.foundationKnobAngle + Math.sign(delta) * 0.48) % (Math.PI * 2);
     }
     this.wakeCat(now, 'abrupt');
+    if (!this.hasDeskPointer) return;
     this.mouseScrollFlash = 1;
     this.lastMouseMoveAt = now;
     this.lastMouseClickAt = now;
@@ -6012,6 +6028,7 @@ export class KuroCatEngine {
   }
 
   private updatePaw(paw: PawState, dt: number, now: number): void {
+    if (paw.mode === 'mouse' && !this.hasDeskPointer) paw.mode = 'idle';
     const liveMouseX = this.mouseBaseX + this.mouseOffsetX;
     const liveMouseY = this.mouseBaseY + this.mouseOffsetY;
     const heldKey = this.latestHeldKeyFor(paw.side);
@@ -6271,7 +6288,11 @@ export class KuroCatEngine {
       } else if (paw.mode === 'poke') {
         paw.pokeTime += dt;
         if (paw.pokeTime > 0.13) {
-          if (paw.side === 'left' && (this.mouseLeftDown || this.mouseRightDown || now - this.lastMouseMoveAt < 450)) {
+          if (
+            paw.side === 'left' &&
+            this.hasDeskPointer &&
+            (this.mouseLeftDown || this.mouseRightDown || now - this.lastMouseMoveAt < 450)
+          ) {
             paw.mode = 'mouse';
           } else if (now - this.lastAnyKeyAt < 650 || this.heldKeys.size > 0) {
             paw.mode = 'curled';
@@ -6534,24 +6555,24 @@ export class KuroCatEngine {
         if (h.side === 'left') leftTapTarget = 1;
         else rightTapTarget = 1;
       }
+      const spriteMouseAvailable = this.hasDeskPointer && this.mouseVisible && !this.gamepadActive;
       const spriteMouseActive =
         !this.privacyMode &&
         this.sleepAmount < 0.45 &&
-        !this.gamepadActive &&
-        this.mouseVisible &&
+        spriteMouseAvailable &&
         (this.mouseLeftDown ||
           this.mouseRightDown ||
           now - this.lastMouseMoveAt < 1050 ||
           now - this.lastMouseClickAt < 900);
       const spriteMouseTarget =
-        this.mouseVisible && !this.gamepadActive
+        spriteMouseAvailable
           ? {
               x: this.mouseBaseX + this.mouseOffsetX,
               y: this.mouseBaseY + this.deskHopY + this.mouseOffsetY,
             }
           : null;
       const spriteMouseHome =
-        this.mouseVisible && !this.gamepadActive
+        spriteMouseAvailable
           ? { x: this.mouseBaseX, y: this.mouseBaseY + this.deskHopY }
           : null;
 
@@ -8831,6 +8852,7 @@ export class KuroCatEngine {
 
   private drawEyes(ctx: CanvasRenderingContext2D, cx: number, eyeY: number): void {
     const isRagdoll = this.catBreed === 'ragdoll';
+    const lidColor = isRagdoll ? '#212533' : BLACK_CAT_EYES.flat;
     const nowEye = performance.now();
     const slowBlinkVal =
       this.idleAct && this.idleAct.kind === 'slowBlink'
@@ -8865,7 +8887,7 @@ export class KuroCatEngine {
       ctx.translate(ex, eyeY);
 
       if (this.privacyClose > 0.45 || this.sleepAmount > 0.52) {
-        ctx.strokeStyle = isRagdoll ? '#212533' : '#d4f044';
+        ctx.strokeStyle = lidColor;
         ctx.lineWidth = 2.9;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -8879,7 +8901,7 @@ export class KuroCatEngine {
       // Cozy squeezed-shut happy arcs during big yawn or satisfying stretch!
       const forceOpen = this.boopCrossEye > 0.05 || this.dizzyAmount > 0.05;
       if (!forceOpen && (yawnClose > 0.48 || stretchClose > 0.52)) {
-        ctx.strokeStyle = isRagdoll ? '#212533' : '#d4f044';
+        ctx.strokeStyle = lidColor;
         ctx.lineWidth = 3.0;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -8892,7 +8914,7 @@ export class KuroCatEngine {
 
       // Extra blissful upturned happy smile arcs when getting chin scratches or enjoying a Churu treat!
       if (!forceOpen && (this.treatBlissAmt > 0.36 || (this.chinAmount > 0.36 && blinkVal < 0.3))) {
-        ctx.strokeStyle = isRagdoll ? '#212533' : '#d4f044';
+        ctx.strokeStyle = lidColor;
         ctx.lineWidth = 2.9;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -8921,8 +8943,8 @@ export class KuroCatEngine {
           ctx.quadraticCurveTo(0, 1.4, 13.5, 1.2);
           ctx.stroke();
         } else {
-          // Exact sleek thin horizontal lazy-slanted lemon-chartreuse slits from user's reference photo (NO grey lid blob!)
-          ctx.strokeStyle = '#d4f044';
+          // Keep the relaxed eyes as thin, slightly slanted arcs.
+          ctx.strokeStyle = lidColor;
           ctx.lineWidth = 2.9;
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -8974,7 +8996,7 @@ export class KuroCatEngine {
         ctx.fillStyle = irisGrad;
         ctx.fill();
       } else {
-        ctx.fillStyle = '#d4f044';
+        ctx.fillStyle = BLACK_CAT_EYES.flat;
         ctx.fill();
       }
 
@@ -9824,6 +9846,7 @@ export class KuroCatEngine {
       ctx.restore();
       return;
     }
+    if (!this.mousePropVisible) return;
     const mx = this.mouseBaseX + this.mouseOffsetX;
     const my = this.mouseBaseY + this.mouseOffsetY + this.deskHopY * 1.35;
     if (this.isMilkTeaRgbMouse()) {
@@ -10353,6 +10376,7 @@ export class KuroCatEngine {
   }
 
   private drawKeyboard(ctx: CanvasRenderingContext2D): void {
+    if (!this.keyboardVisible && !this.tailPickerActive) return;
     const layout = getKeyboardLayout(this.keyboardLayout);
     const isCatFacing = this.keyboardOrientation === 'cat';
     const mac = layout.id === 'macbook';
@@ -11457,6 +11481,7 @@ export class KuroCatEngine {
   }
 
   private drawKeyBubbles(ctx: CanvasRenderingContext2D): void {
+    if (!this.keyboardVisible) return;
     const now = performance.now();
 
     for (const b of this.bubbles) {

@@ -956,7 +956,12 @@ export class KeyboardAndMouse3D {
   private privacyMat: THREE.MeshBasicMaterial;
   private privacyLabelText = '';
 
-  constructor(scene: THREE.Scene) {
+  public readonly keyboardVisible: boolean;
+  private readonly mousePropVisible: boolean;
+
+  constructor(scene: THREE.Scene, options?: { keyboardVisible?: boolean; mousePropVisible?: boolean }) {
+    this.keyboardVisible = options?.keyboardVisible !== false;
+    this.mousePropVisible = options?.mousePropVisible !== false;
     // Open-ended 4-sided beveled keycap frustum (no invisible underside!)
     this.capSideGeo = new THREE.CylinderGeometry(Math.SQRT1_2 * 0.80, Math.SQRT1_2, 1, 4, 1, true);
     this.capSideGeo.rotateY(Math.PI / 4);
@@ -1870,11 +1875,13 @@ export class KeyboardAndMouse3D {
 
     scene.add(this.deskGroup);
     this.rebuildBoard('65', 'cat');
+    this.syncDeskVisibility();
   }
 
   private syncDeskVisibility(): void {
-    this.boardGroup.visible = !this.gamepadActive;
+    this.boardGroup.visible = this.keyboardVisible && !this.gamepadActive;
     this.mouseGroup.visible = !this.gamepadActive && !this.tabletActive;
+    this.mouseShape.visible = this.mousePropVisible && !this.pad.enabled;
     this.tabletGroup.visible = !this.gamepadActive && this.tabletActive;
     this.gamepadGroup.visible = this.gamepadActive;
   }
@@ -2086,6 +2093,10 @@ export class KeyboardAndMouse3D {
     }
   }
 
+  public get hasDeskPointer(): boolean {
+    return this.mousePropVisible || this.pad.enabled || this.tabletActive;
+  }
+
   public isTabletActive(): boolean {
     return this.tabletActive;
   }
@@ -2218,7 +2229,7 @@ export class KeyboardAndMouse3D {
   public setTrackpad(enabled: boolean): void {
     this.pad.setEnabled(enabled);
     this.padGroup.visible = enabled;
-    this.mouseShape.visible = !enabled;
+    this.syncDeskVisibility();
     if (!enabled) this.padDots.count = 0;
   }
 

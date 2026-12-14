@@ -17,6 +17,7 @@ pub(crate) struct LinuxInputRegionSpec {
     pub right_offset_log: i32,
     pub is_2d_stage: bool,
     pub skill_dock_active: bool,
+    pub unlock_rect: Option<(i32, i32, i32, i32)>,
     pub night_lamp_rect: Option<(i32, i32, i32, i32)>,
     pub companion_gift_rect: Option<(i32, i32, i32, i32)>,
     pub picker_rects: Option<[(i32, i32, i32, i32); 3]>,
@@ -106,7 +107,10 @@ pub(crate) fn build_linux_input_region_shape(
         return LinuxInputRegionShape::FullWindow;
     }
     if spec.locked {
-        let mut locked_rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(2);
+        let mut locked_rects = Vec::with_capacity(3);
+        if let Some(rect) = spec.unlock_rect.filter(|&(_, _, width, height)| width > 0 && height > 0) {
+            locked_rects.push(rect);
+        }
         let top_off = spec.top_offset_log.clamp(0, (spec.win_log_h - 1).max(0));
         let stage_h = (spec.win_log_h - top_off).max(1);
         if spec.banner_open {
@@ -328,6 +332,7 @@ mod tests {
             right_offset_log: 0,
             is_2d_stage: false,
             skill_dock_active: false,
+            unlock_rect: None,
             night_lamp_rect: None,
             companion_gift_rect: None,
             picker_rects: None,
@@ -341,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn update_banner_input_region_expands_and_collapses_dynamically() {
+    fn notification_banner_input_region_expands_and_collapses_dynamically() {
         let LinuxInputRegionShape::Rects(collapsed) =
             build_linux_input_region_shape(&sample_spec(true, 54, 0))
         else {
@@ -363,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn update_banner_input_region_respects_bubble_headroom_top_offset() {
+    fn notification_banner_input_region_respects_bubble_headroom_top_offset() {
         let LinuxInputRegionShape::Rects(rects) =
             build_linux_input_region_shape(&sample_spec(true, 180, 90))
         else {

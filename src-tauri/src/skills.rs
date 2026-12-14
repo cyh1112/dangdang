@@ -35,17 +35,11 @@ const ALLOWED_PERMISSIONS: &[&str] = &[
     "pet.reminder",
 ];
 
-const SKILL_UPDATE_CACHE_TTL_SECS: u64 = 30 * 60;
 
 static SKILLS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static LAST_SKILL_UPDATE_CHECK: OnceLock<Mutex<Option<SkillUpdateCheckResult>>> = OnceLock::new();
 
 fn skills_lock() -> &'static Mutex<()> {
     SKILLS_LOCK.get_or_init(|| Mutex::new(()))
-}
-
-fn update_cache_lock() -> &'static Mutex<Option<SkillUpdateCheckResult>> {
-    LAST_SKILL_UPDATE_CHECK.get_or_init(|| Mutex::new(None))
 }
 
 fn now_unix_secs() -> u64 {
@@ -371,7 +365,7 @@ const BUILTIN_CAT_PIANO_HTML: &str = r#"<!doctype html>
     <h2>四种演奏玩法</h2>
     <div class="row"><b>⌨️ 打字成曲：</b>日常在任意软件敲键盘，每次按键都会按乐谱顺畅弹出下一个和弦与旋律，停手后小猫自动衔接不冷场。</div>
     <div class="row"><b>🎵 自动联弹：</b>小猫穿上燕尾服自动完整弹奏整首曲目，你的打字会化成高音区和声与它四手联弹。</div>
-    <div class="row"><b>🎮 桌面音游：</b>内置 2K 蓝金卷轴 / 4K / 6K 星河瀑布与 DFJK / QWER / WASD 键位，带零延迟护航不断曲。</div>
+    <div class="row"><b>🎮 桌面音游：</b>内置 2K 蓝金卷轴和 4K / 6K 星河瀑布。默认 4K 键位为 H/J/K/L，也可切换 QWER 或 WASD，带零延迟护航不断曲。</div>
     <div class="row"><b>🎹 自由弹奏：</b>直接点击 3D 琴键滑奏，或用键盘自由即兴创作；支持导入本地 .mid / .json 乐谱。</div>
   </section>
   <section class="box">
@@ -479,7 +473,7 @@ fn build_builtin_cat_piano_meta() -> InstalledSkillMeta {
         tagline,
         source_url: "https://github.com/qianyiai/KuroCat".to_string(),
         icon_svg: BUILTIN_CAT_PIANO_ICON_SVG.to_string(),
-        pack_sha256: crate::updater::sha256_hex(BUILTIN_CAT_PIANO_HTML.as_bytes()),
+        pack_sha256: crate::app_support::sha256_hex(BUILTIN_CAT_PIANO_HTML.as_bytes()),
         installed_source: "builtin".to_string(),
         installed_at: now_unix_secs(),
         window: SkillWindowSpec {
@@ -549,50 +543,6 @@ pub struct SkillInstallResult {
     pub updated: bool,
     pub mirror_used: String,
     pub installed: Vec<InstalledSkillMeta>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillUpdateItem {
-    pub id: String,
-    pub code: String,
-    pub current_version: String,
-    pub latest_version: String,
-    pub has_update: bool,
-    pub compatible: bool,
-    pub min_client_version: String,
-    pub api_version: u32,
-    pub incompat_reason: Option<String>,
-    pub changelog: BTreeMap<String, String>,
-    pub pack_bytes: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillUpdateCheckResult {
-    pub checked_at: u64,
-    pub mirror_used: String,
-    pub updates: Vec<SkillUpdateItem>,
-    pub available_count: usize,
-    pub compatible_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillBatchUpdateFailure {
-    pub id: String,
-    pub code: String,
-    pub error: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillBatchUpdateResult {
-    pub updated_ids: Vec<String>,
-    pub failed: Vec<SkillBatchUpdateFailure>,
-    pub mirror_used: String,
-    pub installed: Vec<InstalledSkillMeta>,
-    pub remaining: SkillUpdateCheckResult,
 }
 
 fn write_file_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
@@ -673,15 +623,15 @@ fn validate_entry_compatibility(
 ) -> Result<(), String> {
     if entry.api_version > SUPPORTED_SKILL_API_VERSION {
         return Err(format!(
-            "该技能需要新版技能引擎（API v{}），请先更新 KuroCat 至 v{} 及以上版本",
+            "该技能需要技能引擎 API v{}，最低兼容版本为 KuroCat v{}",
             entry.api_version, entry.min_client_version
         ));
     }
-    if crate::updater::parse_semver(current_client_ver)
-        < crate::updater::parse_semver(&entry.min_client_version)
+    if crate::app_support::parse_semver(current_client_ver)
+        < crate::app_support::parse_semver(&entry.min_client_version)
     {
         return Err(format!(
-            "该技能需要 KuroCat v{} 及以上版本（当前 v{}），请先检查更新",
+            "该技能需要 KuroCat v{} 及以上版本（当前 v{}）",
             entry.min_client_version, current_client_ver
         ));
     }
@@ -716,7 +666,7 @@ fn verify_and_parse_pack(
     if raw_pack.len() > MAX_SKILL_PACK_BYTES {
         return Err("技能包超过 512 KB 安全体积限制".to_string());
     }
-    let actual_sha = crate::updater::sha256_hex(raw_pack.as_bytes());
+    let actual_sha = crate::app_support::sha256_hex(raw_pack.as_bytes());
     let expected_sha = entry.pack_sha256.trim().to_ascii_lowercase();
     if actual_sha != expected_sha {
         return Err(format!(
@@ -743,7 +693,7 @@ fn fetch_registry_with_fallback() -> Result<(SkillRegistryDoc, usize, String), S
     let mut errs = Vec::new();
     for (idx, (label, base)) in SKILL_MIRRORS.iter().enumerate() {
         let url = format!("{}/registry.json", base.trim_end_matches('/'));
-        match crate::updater::fetch_text_from_url(&url, 3_500, 6_000) {
+        match crate::app_support::fetch_text_from_url(&url, 3_500, 6_000) {
             Ok(text) => match serde_json::from_str::<SkillRegistryDoc>(&text) {
                 Ok(doc) if doc.schema_version == 1 => {
                     return Ok((doc, idx, (*label).to_string()));
@@ -782,7 +732,7 @@ fn fetch_pack_with_fallback(
             base.trim_end_matches('/'),
             entry.pack_file.trim_start_matches('/')
         );
-        match crate::updater::fetch_text_from_url(&url, 4_000, 10_000) {
+        match crate::app_support::fetch_text_from_url(&url, 4_000, 10_000) {
             Ok(raw) => match verify_and_parse_pack(&raw, entry) {
                 Ok(_) => return Ok((raw, (*label).to_string())),
                 Err(e) => errs.push(format!("{}: {}", label, e)),
@@ -794,145 +744,6 @@ fn fetch_pack_with_fallback(
         "下载技能包失败（已尝试官方与 CNB 兜底：{}）",
         errs.join("；")
     ))
-}
-
-fn is_updatable_installed_skill(skill: &InstalledSkillMeta) -> bool {
-    skill.installed_source != "builtin"
-        && !BUILTIN_DEFAULT_SKILL_IDS.contains(&skill.id.as_str())
-}
-
-fn compute_skill_updates_from_registry(
-    installed: &[InstalledSkillMeta],
-    registry: &SkillRegistryDoc,
-    current_client_ver: &str,
-    checked_at: u64,
-    mirror_used: &str,
-) -> SkillUpdateCheckResult {
-    let mut updates = Vec::new();
-    for skill in installed {
-        if !is_updatable_installed_skill(skill) {
-            continue;
-        }
-        let Some(entry) = registry
-            .skills
-            .iter()
-            .find(|e| e.id == skill.id || e.code.eq_ignore_ascii_case(&skill.code))
-        else {
-            continue;
-        };
-        let remote_ver = crate::updater::parse_semver(&entry.version);
-        let local_ver = crate::updater::parse_semver(&skill.version);
-        if remote_ver <= local_ver {
-            continue;
-        }
-        let (compatible, incompat_reason) =
-            match validate_entry_compatibility(entry, current_client_ver) {
-                Ok(()) => (true, None),
-                Err(reason) => (false, Some(reason)),
-            };
-        updates.push(SkillUpdateItem {
-            id: skill.id.clone(),
-            code: entry.code.to_ascii_uppercase(),
-            current_version: skill.version.clone(),
-            latest_version: entry.version.clone(),
-            has_update: true,
-            compatible,
-            min_client_version: entry.min_client_version.clone(),
-            api_version: entry.api_version,
-            incompat_reason,
-            changelog: entry.changelog.clone(),
-            pack_bytes: entry.pack_bytes,
-        });
-    }
-    let available_count = updates.len();
-    let compatible_count = updates.iter().filter(|u| u.compatible).count();
-    SkillUpdateCheckResult {
-        checked_at,
-        mirror_used: mirror_used.to_string(),
-        updates,
-        available_count,
-        compatible_count,
-    }
-}
-
-fn prune_update_result_against_installed(
-    mut res: SkillUpdateCheckResult,
-    installed: &[InstalledSkillMeta],
-) -> SkillUpdateCheckResult {
-    res.updates.retain(|item| {
-        installed.iter().any(|s| {
-            is_updatable_installed_skill(s)
-                && s.id == item.id
-                && crate::updater::parse_semver(&item.latest_version)
-                    > crate::updater::parse_semver(&s.version)
-        })
-    });
-    res.available_count = res.updates.len();
-    res.compatible_count = res.updates.iter().filter(|u| u.compatible).count();
-    res
-}
-
-fn store_cached_skill_updates(res: &SkillUpdateCheckResult) {
-    if let Ok(mut guard) = update_cache_lock().lock() {
-        *guard = Some(res.clone());
-    }
-}
-
-fn prune_cached_skill_updates_with(installed: &[InstalledSkillMeta]) -> Option<SkillUpdateCheckResult> {
-    let mut guard = update_cache_lock().lock().ok()?;
-    let existing = guard.take()?;
-    let pruned = prune_update_result_against_installed(existing, installed);
-    *guard = Some(pruned.clone());
-    Some(pruned)
-}
-
-pub fn get_cached_skill_updates() -> Option<SkillUpdateCheckResult> {
-    let installed = list_installed_skills();
-    prune_cached_skill_updates_with(&installed)
-}
-
-pub fn has_updatable_installed_skills() -> bool {
-    list_installed_skills()
-        .iter()
-        .any(is_updatable_installed_skill)
-}
-
-pub fn check_skill_updates(force: bool) -> Result<SkillUpdateCheckResult, String> {
-    let installed = list_installed_skills();
-    let now = now_unix_secs();
-    if !installed.iter().any(is_updatable_installed_skill) {
-        let empty = SkillUpdateCheckResult {
-            checked_at: now,
-            mirror_used: "none".to_string(),
-            updates: Vec::new(),
-            available_count: 0,
-            compatible_count: 0,
-        };
-        store_cached_skill_updates(&empty);
-        return Ok(empty);
-    }
-
-    if !force {
-        if let Some(cached) = prune_cached_skill_updates_with(&installed) {
-            if cached.checked_at > 0
-                && now.saturating_sub(cached.checked_at) < SKILL_UPDATE_CACHE_TTL_SECS
-                && cached.mirror_used != "none"
-            {
-                return Ok(cached);
-            }
-        }
-    }
-
-    let (registry, _winner_idx, reg_mirror) = fetch_registry_with_fallback()?;
-    let result = compute_skill_updates_from_registry(
-        &installed,
-        &registry,
-        crate::updater::CURRENT_VERSION,
-        now,
-        &reg_mirror,
-    );
-    store_cached_skill_updates(&result);
-    Ok(result)
 }
 
 fn commit_verified_skill_pack(
@@ -1018,10 +829,9 @@ pub fn install_skill_by_code(raw_code: &str) -> Result<SkillInstallResult, Strin
         .find(|s| s.code.eq_ignore_ascii_case(&code))
         .ok_or_else(|| format!("未找到技能码 {}，请确认已复制完整官方技能码", code))?;
 
-    validate_entry_compatibility(entry, crate::updater::CURRENT_VERSION)?;
+    validate_entry_compatibility(entry, crate::app_support::CURRENT_VERSION)?;
     let (raw_pack, mirror_used) = fetch_pack_with_fallback(winner_idx, entry)?;
     let (meta, updated, installed) = commit_verified_skill_pack(entry, &raw_pack, &mirror_used)?;
-    let _ = prune_cached_skill_updates_with(&installed);
 
     #[cfg(not(test))]
     {
@@ -1036,7 +846,7 @@ pub fn install_skill_by_code(raw_code: &str) -> Result<SkillInstallResult, Strin
                     "shortCode": ping_code,
                 })
                 .to_string();
-                crate::updater::post_json_fire_and_forget(
+                crate::app_support::post_json_fire_and_forget(
                     "https://kurocat.org/api/v1/adopts",
                     &body,
                 );
@@ -1048,106 +858,6 @@ pub fn install_skill_by_code(raw_code: &str) -> Result<SkillInstallResult, Strin
         updated,
         mirror_used,
         installed,
-    })
-}
-
-pub fn update_skill_by_id(skill_id: &str) -> Result<SkillInstallResult, String> {
-    let clean_id = sanitize_skill_id(skill_id);
-    if clean_id.is_empty() || BUILTIN_DEFAULT_SKILL_IDS.contains(&clean_id.as_str()) {
-        return Err("内置默认技能随主程序一起更新".to_string());
-    }
-    let current = get_installed_skill(&clean_id).ok_or_else(|| "技能未安装".to_string())?;
-    if !is_updatable_installed_skill(&current) {
-        return Err("内置默认技能随主程序一起更新".to_string());
-    }
-
-    let (registry, winner_idx, reg_mirror) = fetch_registry_with_fallback()?;
-    let entry = registry
-        .skills
-        .iter()
-        .find(|e| e.id == current.id || e.code.eq_ignore_ascii_case(&current.code))
-        .ok_or_else(|| format!("技能仓库中未找到 {}", current.code))?;
-
-    validate_entry_compatibility(entry, crate::updater::CURRENT_VERSION)?;
-    let (raw_pack, mirror_used) = fetch_pack_with_fallback(winner_idx, entry)?;
-    let (meta, updated, installed) = commit_verified_skill_pack(entry, &raw_pack, &mirror_used)?;
-
-    let refreshed = compute_skill_updates_from_registry(
-        &installed,
-        &registry,
-        crate::updater::CURRENT_VERSION,
-        now_unix_secs(),
-        &reg_mirror,
-    );
-    store_cached_skill_updates(&refreshed);
-
-    Ok(SkillInstallResult {
-        skill: meta,
-        updated,
-        mirror_used,
-        installed,
-    })
-}
-
-pub fn update_all_compatible_skills() -> Result<SkillBatchUpdateResult, String> {
-    let installed_before = list_installed_skills();
-    let (registry, winner_idx, reg_mirror) = fetch_registry_with_fallback()?;
-    let check = compute_skill_updates_from_registry(
-        &installed_before,
-        &registry,
-        crate::updater::CURRENT_VERSION,
-        now_unix_secs(),
-        &reg_mirror,
-    );
-
-    let mut updated_ids = Vec::new();
-    let mut failed = Vec::new();
-    let mut last_mirror = reg_mirror.clone();
-    let mut latest_installed = installed_before;
-
-    for item in check.updates.iter().filter(|u| u.compatible) {
-        let Some(entry) = registry
-            .skills
-            .iter()
-            .find(|e| e.id == item.id || e.code.eq_ignore_ascii_case(&item.code))
-        else {
-            continue;
-        };
-        match fetch_pack_with_fallback(winner_idx, entry)
-            .and_then(|(raw, mirror)| {
-                commit_verified_skill_pack(entry, &raw, &mirror)
-                    .map(|(_meta, _upd, installed)| (mirror, installed))
-            }) {
-            Ok((mirror, installed)) => {
-                updated_ids.push(item.id.clone());
-                last_mirror = mirror;
-                latest_installed = installed;
-            }
-            Err(err) => {
-                failed.push(SkillBatchUpdateFailure {
-                    id: item.id.clone(),
-                    code: item.code.clone(),
-                    error: err,
-                });
-            }
-        }
-    }
-
-    let remaining = compute_skill_updates_from_registry(
-        &latest_installed,
-        &registry,
-        crate::updater::CURRENT_VERSION,
-        now_unix_secs(),
-        &reg_mirror,
-    );
-    store_cached_skill_updates(&remaining);
-
-    Ok(SkillBatchUpdateResult {
-        updated_ids,
-        failed,
-        mirror_used: last_mirror,
-        installed: latest_installed,
-        remaining,
     })
 }
 
@@ -1168,7 +878,6 @@ pub fn set_skill_enabled(skill_id: &str, enabled: bool) -> Result<Vec<InstalledS
     crate::activity_stats::set_tracking_enabled(
         has_enabled_activity_skill(&idx) || crate::companion_memory::wants_activity_tracking(),
     );
-    let _ = prune_cached_skill_updates_with(&idx.skills);
     Ok(idx.skills)
 }
 
@@ -1188,7 +897,6 @@ pub fn uninstall_skill(skill_id: &str) -> Result<Vec<InstalledSkillMeta>, String
     crate::activity_stats::set_tracking_enabled(
         has_enabled_activity_skill(&idx) || crate::companion_memory::wants_activity_tracking(),
     );
-    let _ = prune_cached_skill_updates_with(&idx.skills);
     Ok(idx.skills)
 }
 
@@ -1209,7 +917,7 @@ pub fn load_skill_package(skill_id: &str) -> Result<SkillPackage, String> {
     }
     let raw = fs::read_to_string(pack_file_path(&clean))
         .map_err(|e| format!("读取本地技能包失败: {e}"))?;
-    let actual_sha = crate::updater::sha256_hex(raw.as_bytes());
+    let actual_sha = crate::app_support::sha256_hex(raw.as_bytes());
     if actual_sha != meta.pack_sha256 {
         return Err("本地技能包已被修改或损坏，请重新安装".to_string());
     }
@@ -1325,7 +1033,7 @@ mod tests {
     #[test]
     fn verify_pack_rejects_tampered_sha256() {
         let pack_json = r#"{"schemaVersion":1,"id":"daily-typing-report","code":"KCS-DAILY-STATS","version":"1.0.0","apiVersion":1,"minClientVersion":"5.2.3","manifest":{},"bundleHtml":"<html></html>"}"#;
-        let real_sha = crate::updater::sha256_hex(pack_json.as_bytes());
+        let real_sha = crate::app_support::sha256_hex(pack_json.as_bytes());
         let mut entry = SkillRegistryEntry {
             id: "daily-typing-report".to_string(),
             code: "KCS-DAILY-STATS".to_string(),
@@ -1389,100 +1097,6 @@ mod tests {
         assert!(pkg.bundle_html.contains("KCS-CAT-PIANO"));
         assert!(!pkg.bundle_html.contains("http://"));
         assert!(!pkg.bundle_html.contains("https://"));
-    }
-
-    #[test]
-    fn compute_updates_detects_semver_compat_and_skips_builtin() {
-        let mut reg_json = serde_json::json!({
-            "schemaVersion": 1,
-            "skills": [
-                {
-                    "id": "daily-typing-report",
-                    "code": "KCS-DAILY-STATS",
-                    "version": "1.2.0",
-                    "apiVersion": 1,
-                    "minClientVersion": "5.2.3",
-                    "platforms": [current_platform_name()],
-                    "permissions": ["activity.daily_stats"],
-                    "packFile": "packs/daily@1.2.0.kcskill.json",
-                    "packSha256": "a".repeat(64),
-                    "changelog": { "zh-CN": "新增海报主题", "en-US": "New poster themes" }
-                },
-                {
-                    "id": "starlight-pinball",
-                    "code": "KCS-STARLIGHT-PINBALL",
-                    "version": "2.0.0",
-                    "apiVersion": 1,
-                    "minClientVersion": "9.9.0",
-                    "platforms": [current_platform_name()],
-                    "permissions": ["storage.local"],
-                    "packFile": "packs/pinball@2.0.0.kcskill.json",
-                    "packSha256": "b".repeat(64),
-                    "changelog": "Requires newer KuroCat"
-                },
-                {
-                    "id": "uptodate-skill",
-                    "code": "KCS-UPTODATE",
-                    "version": "1.0.0",
-                    "apiVersion": 1,
-                    "minClientVersion": "5.2.3",
-                    "platforms": [current_platform_name()],
-                    "permissions": [],
-                    "packFile": "packs/u@1.0.0.kcskill.json",
-                    "packSha256": "c".repeat(64)
-                }
-            ]
-        });
-        let doc: SkillRegistryDoc = serde_json::from_value(reg_json.take()).expect("parse reg");
-
-        let make_installed = |id: &str, code: &str, ver: &str, src: &str| InstalledSkillMeta {
-            id: id.to_string(),
-            code: code.to_string(),
-            version: ver.to_string(),
-            api_version: 1,
-            min_client_version: "5.2.3".to_string(),
-            author: "KuroCat".to_string(),
-            official: true,
-            enabled: true,
-            permissions: vec![],
-            name: BTreeMap::new(),
-            tagline: BTreeMap::new(),
-            source_url: String::new(),
-            icon_svg: String::new(),
-            pack_sha256: "0".repeat(64),
-            installed_source: src.to_string(),
-            installed_at: 100,
-            window: SkillWindowSpec::default(),
-        };
-
-        let installed = vec![
-            build_builtin_cat_piano_meta(),
-            make_installed("daily-typing-report", "KCS-DAILY-STATS", "1.0.0", "kurocat.org"),
-            make_installed("starlight-pinball", "KCS-STARLIGHT-PINBALL", "1.0.0", "cnb.cool"),
-            make_installed("uptodate-skill", "KCS-UPTODATE", "1.0.0", "kurocat.org"),
-        ];
-
-        let res = compute_skill_updates_from_registry(&installed, &doc, "5.2.4", 999, "kurocat.org");
-        assert_eq!(res.available_count, 2);
-        assert_eq!(res.compatible_count, 1);
-        assert_eq!(res.updates[0].id, "daily-typing-report");
-        assert!(res.updates[0].compatible);
-        assert_eq!(res.updates[0].changelog.get("zh-CN").map(String::as_str), Some("新增海报主题"));
-        assert_eq!(res.updates[1].id, "starlight-pinball");
-        assert!(!res.updates[1].compatible);
-        assert!(res.updates[1].incompat_reason.is_some());
-        assert_eq!(res.updates[1].changelog.get("en-US").map(String::as_str), Some("Requires newer KuroCat"));
-
-        // Pruning after upgrading daily-typing-report leaves only starlight-pinball
-        let installed_after = vec![
-            build_builtin_cat_piano_meta(),
-            make_installed("daily-typing-report", "KCS-DAILY-STATS", "1.2.0", "kurocat.org"),
-            make_installed("starlight-pinball", "KCS-STARLIGHT-PINBALL", "1.0.0", "cnb.cool"),
-        ];
-        let pruned = prune_update_result_against_installed(res, &installed_after);
-        assert_eq!(pruned.available_count, 1);
-        assert_eq!(pruned.compatible_count, 0);
-        assert_eq!(pruned.updates[0].id, "starlight-pinball");
     }
 
     #[test]

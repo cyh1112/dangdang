@@ -107,6 +107,7 @@ export interface DesktopPianoCallbacks {
   onSnapshotChange?(snap: DesktopPianoSnapshot): void;
   onRhythmSnapshot?(snap: PianoRhythmSnapshot | null): void;
   onEnterRhythmRequested?(): boolean;
+  setRhythmKeyboardFocus?(enabled: boolean): void;
   onStageKindSwitchRequested?(nextKind: '3d' | '2d'): void;
   onLayoutChange?(): void;
 }
@@ -303,12 +304,6 @@ function shortDifficultyChip(diff: RhythmDifficulty, zh: boolean): string {
   return zh ? '🎹标准' : '🎹Std';
 }
 
-function shortKeymapChip(km: ReturnType<PianoRhythmEngine['getKeymap']>): string {
-  if (km === 'qwer') return 'QWER';
-  if (km === 'wasd') return 'WASD';
-  return 'DFJK';
-}
-
 function formatDurationMMSS(sec: number): string {
   const s = Math.max(0, Math.round(Number.isFinite(sec) ? sec : 0));
   const m = Math.floor(s / 60);
@@ -319,7 +314,7 @@ function formatDurationMMSS(sec: number): string {
 /**
  * Transparent Desktop 2D / 3D Concert Grand Piano Skill Controller (`cat-piano` / `KCS-CAT-PIANO`).
  * - Works seamlessly in BOTH 3D (all 3D cats & Naiwa) AND pure 2D (all 2D cats & DaFeiYu, zero Three.js!).
- * - Defaults Rhythm Game to 4K Easy Starlight Waterfall (`🌸轻松 · 4K · DFJK`) with a visible 1-click Quick Bar.
+ * - Defaults Rhythm Game to 4K Easy Starlight Waterfall (`🌸轻松 · 4K · HJKL`) with a visible 1-click Quick Bar.
  * - Captures live cat-playing-piano snapshots & renders 1080x1440 HD Result Posters saved straight to Desktop.
  */
 export class DesktopPianoController {
@@ -412,6 +407,7 @@ export class DesktopPianoController {
   private rhythmTipCloseEl: HTMLButtonElement | null = null;
   private fileInputEl: HTMLInputElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private unbindRhythmKeyboard: (() => void) | null = null;
 
   private stagePointerInside = false;
   private barHoverInside = false;
@@ -544,6 +540,7 @@ export class DesktopPianoController {
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
+        this.syncToolbarScale();
         if (this.active && this.rhythm?.isActive()) {
           this.syncRhythmTopInset();
           this.applyRhythmCamera();
@@ -596,6 +593,16 @@ export class DesktopPianoController {
   public syncPerformerBreed(breedId: string): void {
     this.stage.setPerformerMode?.(breedId === 'naiwa' ? 'naiwa' : 'cat');
     if (this.menuOpen) this.pushSidePanelState();
+  }
+
+  private syncToolbarScale(): void {
+    const layoutWidth = this.topBarEl.offsetWidth;
+    const stageWidth = this.stageHostEl?.clientWidth ?? window.innerWidth;
+    if (layoutWidth === 0 || stageWidth <= 10) return;
+
+    // Give the buttons room to lay out, then fit the whole row to the actual stage.
+    const scale = Math.min(1, (stageWidth - 10) / layoutWidth);
+    this.topBarEl.style.setProperty('--piano-controls-scale', String(scale));
   }
 
   public syncLayoutMetrics(): void {
@@ -807,6 +814,7 @@ export class DesktopPianoController {
 
     document.documentElement.classList.add('piano-mode-active');
     this.topBarEl.classList.remove('hidden');
+    this.syncToolbarScale();
 
     this.perf.synth.unlock();
     this.stage.start();
@@ -1015,7 +1023,7 @@ export class DesktopPianoController {
       finished: true,
       laneCount: 4,
       difficulty: 'easy',
-      keymap: 'dfjk',
+      keymap: 'hjkl',
       clipMode: this.rhythm?.getClipMode() ?? this.rhythmClipModePref,
       isClipped: this.rhythm?.isCurrentChartClipped() ?? true,
       fullDurationSec: this.rhythm?.getFullDurationSec() ?? 200,
@@ -1052,14 +1060,14 @@ export class DesktopPianoController {
   /**
    * Handles global OS keydown (from Rust hook) or focused browser keydown.
    */
-  public onGlobalKeyDown(vk: number, repeat: boolean, domCode?: string, domKey?: string): void {
-    if (!this.active || repeat || this.callbacks.isPrivacyActive()) return;
+  public onGlobalKeyDown(vk: number, repeat: boolean, domCode?: string, domKey?: string): boolean {
+    if (!this.active || repeat || this.callbacks.isPrivacyActive()) return false;
     const code = domCode || vkToDomCode(vk);
 
     if (vk === 27 || code === 'Escape') {
       if (this.finishedRhythmSnap) {
         this.clearRhythmResult();
-        return;
+        return true;
       }
       if (this.menuOpen) {
         this.setMenuOpen(false);
@@ -1068,12 +1076,12 @@ export class DesktopPianoController {
       } else {
         this.callbacks.onExitRequested();
       }
-      return;
+      return true;
     }
 
     // "纯听歌 / 办公免打扰" mode: cat plays solo peacefully while ALL user typing is ignored!
     if (this.perf.mode === 'listen') {
-      return;
+      return false;
     }
 
     // Ignore typing while user is typing/pasting inside the piano popover search or AI JSON box
@@ -1082,35 +1090,32 @@ export class DesktopPianoController {
         document.activeElement instanceof HTMLTextAreaElement) &&
       this.topBarEl.contains(document.activeElement)
     ) {
-      return;
+      return false;
     }
 
     this.perf.synth.unlock();
 
     if (this.perf.mode === 'rhythm') {
-      if (this.finishedRhythmSnap) return;
+      if (this.finishedRhythmSnap) return false;
       if (
         document.activeElement instanceof HTMLButtonElement &&
         this.topBarEl.contains(document.activeElement)
       ) {
         document.activeElement.blur();
       }
-      // On a transparent desktop pet overlay, the pet window often does NOT hold OS focus
-      // (`WS_EX_NOACTIVATE` / click-away). Always accept global D/F/J/K, QWER, WASD, SDFJKL & Space!
       if (code === 'Space') {
         this.rhythm?.togglePause();
         this.syncToolbar();
-        return;
+        return true;
       }
-      this.rhythm?.onKeyDown(code);
-      return;
+      return this.rhythm?.onKeyDown(code) ?? false;
     }
 
     if (this.perf.mode === 'free') {
       const mapped = PIANO_KEY_BY_CODE.get(code);
-      if (!mapped) return;
-      if (!this.freeKeyboardCapture && !document.hasFocus()) return;
-      if (this.freeActiveCodeToMidi.has(code)) return;
+      if (!mapped) return false;
+      if (!this.freeKeyboardCapture && !document.hasFocus()) return false;
+      if (this.freeActiveCodeToMidi.has(code)) return true;
       this.perf.synth.unlock();
       this.freeActiveCodeToMidi.set(code, mapped.midi);
       this.perf.triggerKey(mapped.midi, {
@@ -1120,11 +1125,12 @@ export class DesktopPianoController {
       });
       this.setFreeKeyVisualActive(mapped.midi, true);
       this.updateFreeNoteBadge(mapped.keyLabel, mapped.noteName, mapped.solfege);
-      return;
+      return true;
     }
 
     // Seamless ("打字成曲") & Duet ("自动联弹") react to EVERY global keystroke across the OS!
     this.perf.onComputerKeyDown(code, domKey || code);
+    return true;
   }
 
   public onGlobalKeyUp(vk: number, domCode?: string): void {
@@ -1142,6 +1148,44 @@ export class DesktopPianoController {
         this.perf.onComputerKeyUp(code);
       }
     }
+  }
+
+  private bindFocusedRhythmKeyboard(): void {
+    const setFocus = this.callbacks.setRhythmKeyboardFocus;
+    if (!setFocus || this.unbindRhythmKeyboard) return;
+
+    const heldKeys = new Set<string>();
+    const releaseKeys = () => {
+      for (const code of heldKeys) this.rhythm?.onKeyUp(code);
+      heldKeys.clear();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const consumed = event.repeat
+        ? heldKeys.has(event.code)
+        : this.onGlobalKeyDown(0, false, event.code, event.key);
+      if (!consumed) return;
+      if (event.code !== 'Escape') heldKeys.add(event.code);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!heldKeys.delete(event.code)) return;
+      this.rhythm?.onKeyUp(event.code);
+      event.preventDefault();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', releaseKeys);
+    this.unbindRhythmKeyboard = () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', releaseKeys);
+      releaseKeys();
+      setFocus(false);
+    };
+    setFocus(true);
   }
 
   private persistPrefs(): void {
@@ -1489,7 +1533,6 @@ export class DesktopPianoController {
       this.rhythm = new PianoRhythmEngine(this.rhythmCanvas, this.perf, {
         laneCount: 4,
         difficulty: 'easy',
-        keymap: 'dfjk',
         clipMode: this.rhythmClipModePref,
         topInset: 76,
         onBackgroundDragRequested: () => {
@@ -1539,6 +1582,7 @@ export class DesktopPianoController {
     document.documentElement.classList.add('piano-rhythm-active');
     this.rhythmCanvas.classList.remove('hidden');
     this.rhythmQuickBarEl?.classList.remove('hidden');
+    this.bindFocusedRhythmKeyboard();
     this.applyRhythmCamera();
     rhythm.resize();
     if (this.perf.piece.steps.length > 0) {
@@ -1576,6 +1620,8 @@ export class DesktopPianoController {
   }
 
   private leaveRhythmOverlay(restoreCam: boolean): void {
+    this.unbindRhythmKeyboard?.();
+    this.unbindRhythmKeyboard = null;
     if (this.rhythm?.isActive()) {
       this.rhythm.stop();
     }
@@ -1764,7 +1810,7 @@ export class DesktopPianoController {
       miss: snap.miss,
       laneCount: snap.laneCount,
       difficultyLabel: getDifficultyLabel(snap.difficulty),
-      keymapLabel: snap.laneCount === 6 ? 'SDF JKL' : shortKeymapChip(snap.keymap),
+      keymapLabel: snap.laneCount === 6 ? 'SDF JKL' : snap.keymap.toUpperCase(),
       clipLabel: snap.isClipped ? '精华' : '完整',
       assistOn: snap.assistOn,
       fullCombo: snap.fullCombo,
@@ -1873,7 +1919,7 @@ export class DesktopPianoController {
     const modeTagEl = document.createElement('div');
     modeTagEl.className = 'kc-pr-sub';
     const laneTxt = snap.laneCount === 2 ? '2K 卷轴' : `${snap.laneCount}K 瀑布`;
-    const kmTxt = snap.laneCount === 6 ? 'SDF JKL' : shortKeymapChip(snap.keymap);
+    const kmTxt = snap.laneCount === 6 ? 'SDF JKL' : snap.keymap.toUpperCase();
     const clipTxt = snap.isClipped ? (zh ? ' · 精华' : ' · Short') : (zh ? ' · 完整' : ' · Full');
     modeTagEl.textContent = `${shortDifficultyChip(snap.difficulty, zh)} · ${laneTxt} · ${kmTxt}${clipTxt}`;
     titleWrap.append(eyebrow, titleEl, modeTagEl);
@@ -2796,14 +2842,14 @@ export class DesktopPianoController {
       qbar.appendChild(btn);
     }
 
-    // 2) Keymap switcher (DFJK / QWER / WASD) when 2K or 4K
+    // 2) Keymap switcher for 2K and 4K.
     if (curLanes !== 6) {
       const kmBtn = document.createElement('button');
       kmBtn.type = 'button';
       kmBtn.className = 'kc-piano-rq-btn';
-      kmBtn.textContent = shortKeymapChip(curKm);
+      kmBtn.textContent = curKm.toUpperCase();
       kmBtn.title = zh
-        ? `切换键位：${getKeymapLabel(curKm)}（点此循环 DFJK / QWER / WASD）`
+        ? `切换键位：${getKeymapLabel(curKm)}（循环 ${curLanes === 2 ? 'DFJK' : 'HJKL'} / QWER / WASD）`
         : `Switch keymap (${getKeymapLabel(curKm)})`;
       kmBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();

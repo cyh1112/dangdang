@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { resolveEyeCatchlightStyle, type CatEyeCatchlightStyle, type CatSkinConfig, type CatSpot } from './catSkins';
+import {
+  BLACK_CAT_EYES,
+  resolveEyeCatchlightStyle,
+  type CatEyeCatchlightStyle,
+  type CatSkinConfig,
+  type CatSpot,
+} from './catSkins';
 
 const MAX_CUSTOM_SPOTS = 16;
 
@@ -145,11 +151,11 @@ export function resolveFurPalette3D(skin: CatSkinConfig, style: RenderStyle3D): 
         whiskerOpacity: 0.56,
         nose: null,
         mouth: null,
-        eyeTop: '#d7f346',
-        eyeBottom: '#bde62c',
+        eyeTop: BLACK_CAT_EYES.top,
+        eyeBottom: BLACK_CAT_EYES.bottom,
         pupil: '#0c0d0f',
-        lid: '#d4f044',
-        squintLine: '#d4f044',
+        lid: BLACK_CAT_EYES.flat,
+        squintLine: BLACK_CAT_EYES.flat,
         eyeCatchlight: false,
         isDarkFur: true,
         lightContour: null,

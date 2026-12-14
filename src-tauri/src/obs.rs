@@ -4,7 +4,7 @@
 //! zero threads, and a 1-nanosecond atomic fast-path when inactive or when no OBS client
 //! is connected.
 
-use crate::cats::all_cats;
+use crate::config::default_obs_port;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::json;
@@ -182,7 +182,7 @@ impl Drop for ClientGuard {
 }
 
 pub fn obs_url(port: u16) -> String {
-    let p = if port == 0 { 27421 } else { port };
+    let p = if port == 0 { default_obs_port() } else { port };
     format!("http://127.0.0.1:{}/obs", p)
 }
 
@@ -257,7 +257,7 @@ fn build_state_snapshot_json(app: &AppHandle) -> String {
         .unwrap()
         .clone()
         .or_else(crate::progress::load_fishing_state);
-    let cats = all_cats();
+    let cats = crate::get_cats();
     let privacy = OBS_PRIVACY_ACTIVE.load(Ordering::Relaxed);
     let game_active = OBS_GAME_ACTIVE.load(Ordering::Relaxed);
     let tablet_active = OBS_TABLET_ACTIVE.load(Ordering::Relaxed);
@@ -295,7 +295,7 @@ fn stop_locked(slot: &mut Option<ObsServerControl>) {
 /// Starts, stops, or restarts the local OBS Browser Source server to match `enabled` & `port`.
 pub fn sync_obs_server(app: &AppHandle, enabled: bool, port: u16) {
     ensure_wardrobe_event_bridge(app);
-    let actual_port = if port == 0 { 27421 } else { port };
+    let actual_port = if port == 0 { default_obs_port() } else { port };
     let mut slot = control_slot().lock().unwrap();
 
     if !enabled {

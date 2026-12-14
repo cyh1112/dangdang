@@ -4,8 +4,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub(crate) const MACOS_DEBUG_PROFILE: bool = cfg!(all(target_os = "macos", debug_assertions));
+
+pub(crate) const FIXED_CAT_BREED: &str = "black";
+
 fn default_cat_breed() -> String {
-    "black".to_string()
+    FIXED_CAT_BREED.to_owned()
 }
 
 fn default_lao_wu_handover() -> bool {
@@ -13,7 +17,7 @@ fn default_lao_wu_handover() -> bool {
 }
 
 fn default_mcp_enabled() -> bool {
-    true
+    !MACOS_DEBUG_PROFILE
 }
 
 fn default_privacy_password_guard() -> bool {
@@ -228,19 +232,27 @@ fn hotkey_key_to_win_vk(key: &str) -> Option<u32> {
 }
 
 fn default_autostart() -> bool {
-    true
+    !MACOS_DEBUG_PROFILE
 }
 
-fn default_mcp_port() -> u16 {
-    27420
+pub(crate) fn default_mcp_port() -> u16 {
+    if MACOS_DEBUG_PROFILE {
+        27581
+    } else {
+        27420
+    }
 }
 
 fn default_obs_enabled() -> bool {
     false
 }
 
-fn default_obs_port() -> u16 {
-    27421
+pub(crate) fn default_obs_port() -> u16 {
+    if MACOS_DEBUG_PROFILE {
+        27582
+    } else {
+        27421
+    }
 }
 
 fn default_obs_hide_pet() -> bool {
@@ -317,6 +329,9 @@ pub fn normalize_collar_color(raw: &str) -> String {
 }
 
 pub fn default_cat_tag_name_for_locale(cat_id: &str, locale: &str) -> &'static str {
+    if cat_id == FIXED_CAT_BREED {
+        return "当当";
+    }
     let is_zh = locale
         .trim()
         .replace('_', "-")
@@ -326,7 +341,6 @@ pub fn default_cat_tag_name_for_locale(cat_id: &str, locale: &str) -> &'static s
         .is_some_and(|primary| primary == "zh");
     if is_zh {
         match cat_id {
-            "black" => "Kuro",
             "ragdoll" => "朵朵",
             "orange-tabby" => "大橘",
             "calico" => "花卷",
@@ -336,7 +350,6 @@ pub fn default_cat_tag_name_for_locale(cat_id: &str, locale: &str) -> &'static s
         }
     } else {
         match cat_id {
-            "black" => "Kuro",
             "ragdoll" => "Latte",
             "orange-tabby" => "Mango",
             "calico" => "Mochi",
@@ -820,7 +833,11 @@ pub fn app_data_dir() -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."));
         home.join("Library")
             .join("Application Support")
-            .join("kuro-cat-pet")
+            .join(if MACOS_DEBUG_PROFILE {
+                "kuro-cat-pet-debug"
+            } else {
+                "kuro-cat-pet"
+            })
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
@@ -836,48 +853,48 @@ pub fn config_path() -> PathBuf {
 }
 
 pub fn load_settings() -> AppSettings {
-    let path = config_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
-            #[cfg(any(target_os = "macos", test))]
-            {
-                if parsed.mac_origin_x.is_some_and(|v| !v.is_finite()) {
-                    parsed.mac_origin_x = None;
-                }
-                if parsed.mac_origin_y.is_some_and(|v| !v.is_finite()) {
-                    parsed.mac_origin_y = None;
-                }
-            }
-            parsed.scale = parsed.scale.clamp(0.20, 1.50);
-            parsed.opacity = normalize_opacity(parsed.opacity);
-            parsed.sound_volume = normalize_sound_volume(parsed.sound_volume);
-            parsed.keyboard_layout = normalize_keyboard_layout(&parsed.keyboard_layout);
-            parsed.tail_key_mode = normalize_tail_key_mode(&parsed.tail_key_mode);
-            parsed.tail_key_ids = normalize_tail_key_ids(&parsed.tail_key_ids);
-            parsed.render_mode = normalize_render_mode(&parsed.render_mode);
-            if parsed.render_mode == "2d" && parsed.cat_breed == "naiwa" {
-                parsed.cat_breed = "black".to_string();
-            }
-            parsed.live_chroma_color = normalize_live_chroma_color(&parsed.live_chroma_color);
-            parsed.collar_color = normalize_collar_color(&parsed.collar_color);
-            parsed.cat_name_tags = normalize_cat_name_tags(parsed.cat_name_tags);
-            parsed.headphone_mode = normalize_headphone_mode(&parsed.headphone_mode);
-            parsed.tablet_mode = normalize_tablet_mode(&parsed.tablet_mode);
-            parsed.gamepad_mode = normalize_gamepad_mode(&parsed.gamepad_mode);
-            parsed.eye_gaze_mode = normalize_eye_gaze_mode(&parsed.eye_gaze_mode);
-            parsed.hover_fade_mode = normalize_hover_fade_mode(&parsed.hover_fade_mode);
-            parsed.obs_eye_anchor = normalize_obs_eye_anchor(&parsed.obs_eye_anchor);
-            parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
-            parsed.language = normalize_language(&parsed.language);
-            parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
-            parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
-            parsed.companion_mode = normalize_companion_mode(&parsed.companion_mode);
-            parsed.companion_bubble_style =
-                normalize_companion_bubble_style(&parsed.companion_bubble_style);
-            return parsed;
+    fs::read_to_string(config_path())
+        .ok()
+        .and_then(|content| parse_settings(&content))
+        .unwrap_or_default()
+}
+
+fn parse_settings(content: &str) -> Option<AppSettings> {
+    let mut parsed: AppSettings = serde_json::from_str(content).ok()?;
+    #[cfg(any(target_os = "macos", test))]
+    {
+        if parsed.mac_origin_x.is_some_and(|v| !v.is_finite()) {
+            parsed.mac_origin_x = None;
+        }
+        if parsed.mac_origin_y.is_some_and(|v| !v.is_finite()) {
+            parsed.mac_origin_y = None;
         }
     }
-    AppSettings::default()
+    parsed.scale = parsed.scale.clamp(0.20, 1.50);
+    parsed.opacity = normalize_opacity(parsed.opacity);
+    parsed.sound_volume = normalize_sound_volume(parsed.sound_volume);
+    parsed.keyboard_layout = normalize_keyboard_layout(&parsed.keyboard_layout);
+    parsed.tail_key_mode = normalize_tail_key_mode(&parsed.tail_key_mode);
+    parsed.tail_key_ids = normalize_tail_key_ids(&parsed.tail_key_ids);
+    parsed.render_mode = normalize_render_mode(&parsed.render_mode);
+    parsed.cat_breed = default_cat_breed();
+    parsed.live_chroma_color = normalize_live_chroma_color(&parsed.live_chroma_color);
+    parsed.collar_color = normalize_collar_color(&parsed.collar_color);
+    parsed.cat_name_tags = normalize_cat_name_tags(parsed.cat_name_tags);
+    parsed.headphone_mode = normalize_headphone_mode(&parsed.headphone_mode);
+    parsed.tablet_mode = normalize_tablet_mode(&parsed.tablet_mode);
+    parsed.gamepad_mode = normalize_gamepad_mode(&parsed.gamepad_mode);
+    parsed.eye_gaze_mode = normalize_eye_gaze_mode(&parsed.eye_gaze_mode);
+    parsed.hover_fade_mode = normalize_hover_fade_mode(&parsed.hover_fade_mode);
+    parsed.obs_eye_anchor = normalize_obs_eye_anchor(&parsed.obs_eye_anchor);
+    parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
+    parsed.language = normalize_language(&parsed.language);
+    parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
+    parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
+    parsed.companion_mode = normalize_companion_mode(&parsed.companion_mode);
+    parsed.companion_bubble_style =
+        normalize_companion_bubble_style(&parsed.companion_bubble_style);
+    Some(parsed)
 }
 
 pub fn save_settings(settings: &AppSettings) {
@@ -1066,7 +1083,12 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
 pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let agents_dir = PathBuf::from(home).join("Library").join("LaunchAgents");
-    let plist_path = agents_dir.join("com.kurocat.pet.plist");
+    let label = if MACOS_DEBUG_PROFILE {
+        "com.kurocat.pet.debug"
+    } else {
+        "com.kurocat.pet"
+    };
+    let plist_path = agents_dir.join(format!("{label}.plist"));
 
     if enabled {
         fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
@@ -1080,7 +1102,7 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.kurocat.pet</string>
+    <string>{label}</string>
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
@@ -1424,6 +1446,34 @@ mod tests {
     }
 
     #[test]
+    fn saved_breed_resolves_to_black_without_changing_other_preferences() {
+        let saved = AppSettings {
+            cat_breed: "ragdoll".to_owned(),
+            render_mode: "2d".to_owned(),
+            scale: 0.45,
+            collar_color: "red".to_owned(),
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&saved).expect("settings should serialize");
+        let settings = parse_settings(&json).expect("legacy settings should parse");
+        assert_eq!(settings.cat_breed, FIXED_CAT_BREED);
+        assert_eq!(settings.render_mode, "2d");
+        assert_eq!(settings.scale, 0.45);
+        assert_eq!(settings.collar_color, "red");
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
+    fn macos_debug_uses_its_own_storage_and_ports() {
+        let settings = AppSettings::default();
+        assert!(app_data_dir().ends_with("kuro-cat-pet-debug"));
+        assert_eq!(settings.mcp_port, 27581);
+        assert_eq!(settings.obs_port, 27582);
+        assert!(!settings.mcp_enabled);
+        assert!(!settings.autostart);
+    }
+
+    #[test]
     fn autostart_admin_defaults_false_and_round_trips() {
         let legacy = r#"{
             "x": null,
@@ -1440,7 +1490,7 @@ mod tests {
         assert!(!parsed.autostart_admin);
 
         let mut s = AppSettings::default();
-        assert!(s.autostart);
+        assert_eq!(s.autostart, !MACOS_DEBUG_PROFILE);
         assert!(!s.autostart_admin);
         // Existing user settings.json with explicit autostart=false must stay false across upgrades
         let existing_off = r#"{
@@ -1595,14 +1645,14 @@ mod tests {
     fn name_tag_normalizes_and_round_trips() {
         assert_eq!(default_collar_color(), "none");
         assert_eq!(default_name_tag_material(), "silver");
-        assert_eq!(default_cat_tag_name("black"), "Kuro");
+        assert_eq!(default_cat_tag_name("black"), "当当");
         assert_eq!(default_cat_tag_name("ragdoll"), "朵朵");
         assert_eq!(default_cat_tag_name("orange-tabby"), "大橘");
         assert_eq!(default_cat_tag_name("calico"), "花卷");
         assert_eq!(default_cat_tag_name("tuxedo"), "奥利奥");
         assert_eq!(default_cat_tag_name("siamese"), "煤球");
         assert_eq!(default_cat_tag_name("dafeiyu"), "");
-        assert_eq!(default_cat_tag_name_for_locale("black", "en-US"), "Kuro");
+        assert_eq!(default_cat_tag_name_for_locale("black", "en-US"), "当当");
         assert_eq!(default_cat_tag_name_for_locale("ragdoll", "en-US"), "Latte");
         assert_eq!(default_cat_tag_name_for_locale("orange-tabby", "en-US"), "Mango");
         assert_eq!(default_cat_tag_name_for_locale("calico", "en-US"), "Mochi");

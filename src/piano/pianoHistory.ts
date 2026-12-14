@@ -222,7 +222,7 @@ function asDifficulty(d: string): RhythmDifficulty {
 }
 
 function asKeymap(k: string): RhythmKeymap {
-  return k === 'qwer' || k === 'wasd' ? k : 'dfjk';
+  return k === 'hjkl' || k === 'qwer' || k === 'wasd' ? k : 'dfjk';
 }
 
 /** Rebuilds a finished-result snapshot from a stored record so the result card can be re-shown. */

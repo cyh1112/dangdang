@@ -23,8 +23,10 @@ export interface CatNameTagEntry {
 
 export type CatNameTagMap = Record<string, CatNameTagEntry>;
 
+const DEFAULT_BLACK_CAT_TAG_NAME = '当当';
+
 export const DEFAULT_CAT_TAG_NAMES: Record<string, string> = {
-  black: 'Kuro',
+  black: DEFAULT_BLACK_CAT_TAG_NAME,
   ragdoll: '朵朵',
   'orange-tabby': '大橘',
   calico: '花卷',
@@ -33,7 +35,7 @@ export const DEFAULT_CAT_TAG_NAMES: Record<string, string> = {
 };
 
 export const DEFAULT_CAT_TAG_NAMES_EN: Record<string, string> = {
-  black: 'Kuro',
+  black: DEFAULT_BLACK_CAT_TAG_NAME,
   ragdoll: 'Latte',
   'orange-tabby': 'Mango',
   calico: 'Mochi',
@@ -56,7 +58,7 @@ export function isChineseTagLocale(locale?: string | null): boolean {
 
 export const DEFAULT_CAT_NAME_TAG: CatNameTagConfig = {
   enabled: false,
-  name: 'Kuro',
+  name: DEFAULT_BLACK_CAT_TAG_NAME,
   material: 'silver',
   strap: 'red',
   withBell: true,

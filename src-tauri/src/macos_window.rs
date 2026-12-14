@@ -1974,6 +1974,25 @@ pub fn activate_menu_window(window: &WebviewWindow) {
     });
 }
 
+pub fn set_piano_rhythm_keyboard_focus(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
+    let pet = window.clone();
+    window.run_on_main_thread(move || {
+        if pet.set_focusable(enabled).is_err() {
+            return;
+        }
+        if enabled {
+            let _ = pet.set_focus();
+        } else {
+            // Setting focusable(false) affects future clicks. Release an existing key window too.
+            with_native_window(&pet, |_, native| {
+                if native.isKeyWindow() {
+                    native.resignKeyWindow();
+                }
+            });
+        }
+    })
+}
+
 pub fn is_menu_still_focused(window: &WebviewWindow) -> bool {
     with_native_window(window, |_, native| native.isKeyWindow()).unwrap_or(false)
 }

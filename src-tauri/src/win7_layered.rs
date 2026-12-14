@@ -429,7 +429,7 @@ fn resolve_overlay_zorder_anchor(on_top: bool) -> HWND {
     }
 }
 
-/// Keeps the clipped WebView2 overlay (`#agent-bubble`, `#santa-hat-bubble`, `#update-toast`,
+/// Keeps the clipped WebView2 overlay (`#agent-bubble`, `#santa-hat-bubble`, `#notification-toast`,
 /// `#context-menu`, `#fishing-top-bar`, etc.) strictly above `ulw_hwnd` whenever `ulw_hwnd`
 /// changes Z-order (e.g. periodic `reassert_topmost()`, `set_always_on_top()`, or `set_visible(true)`),
 /// while keeping any open floating side panel (`menu` / `wardrobe`) above the clipped overlay.
