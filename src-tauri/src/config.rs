@@ -636,6 +636,16 @@ pub fn normalize_tail_key_ids(raw: &[String]) -> Vec<String> {
     out
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WandStyle {
+    Flower,
+    Mouse,
+    #[default]
+    #[serde(other)]
+    Feather,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -738,6 +748,8 @@ pub struct AppSettings {
     pub treat_flavor: String,
     #[serde(default)]
     pub treat_fed_count: u32,
+    #[serde(default)]
+    pub wand_style: WandStyle,
     #[serde(default = "default_companion_mode")]
     pub companion_mode: String,
     #[serde(default = "default_companion_bubble_style")]
@@ -804,6 +816,7 @@ impl Default for AppSettings {
             language: default_language(),
             treat_flavor: default_treat_flavor(),
             treat_fed_count: 0,
+            wand_style: WandStyle::default(),
             companion_mode: default_companion_mode(),
             companion_bubble_style: default_companion_bubble_style(),
             companion_night_lamp: default_companion_night_lamp(),
@@ -1525,6 +1538,21 @@ mod tests {
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(round_tripped.autostart);
         assert!(round_tripped.autostart_admin);
+    }
+
+    #[test]
+    fn wand_style_defaults_to_feather_and_round_trips() {
+        let mut json = serde_json::to_value(AppSettings::default()).unwrap();
+        assert_eq!(json["wandStyle"], "feather");
+        json.as_object_mut().unwrap().remove("wandStyle");
+        let legacy: AppSettings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(legacy.wand_style, WandStyle::Feather);
+        for style in ["flower", "feather", "mouse", "unknown"] {
+            json["wandStyle"] = style.into();
+            let parsed: AppSettings = serde_json::from_value(json.clone()).unwrap();
+            let expected = if style == "unknown" { "feather" } else { style };
+            assert_eq!(serde_json::to_value(parsed).unwrap()["wandStyle"], expected);
+        }
     }
 
     #[test]

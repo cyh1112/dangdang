@@ -37,6 +37,7 @@ import {
   type CatNameTagEntry,
   type CatNameTagMap,
 } from './catNameTag';
+import { drawWand, WAND_STYLES, type WandStyle } from './wandCursor';
 import type { TreatFlavor } from './treatTypes';
 import {
   ALL_FISHING_CATCH_IDS,
@@ -126,6 +127,7 @@ interface AppSettings {
   fpsCap?: number;
   language?: string;
   treatFlavor?: TreatFlavor;
+  wandStyle?: WandStyle;
   treatFedCount?: number;
   companionMode?: 'quiet' | 'clingy';
   companionBubbleStyle?: 'text' | 'emoji';
@@ -158,12 +160,8 @@ interface DisplaySelectorState {
 
 type MenuTabId = 'appearance' | 'interact' | 'system';
 type SystemAccordionSectionId = 'sysInput' | 'sysAudio' | 'sysPrivacy' | 'sysStream' | 'sysMcp';
-type InteractSectionId =
-  | 'style'
-  | 'fishing'
-  | 'treat'
-  | 'piano'
-  | SystemAccordionSectionId;
+const GAME_SECTIONS = ['fishing', 'treat', 'piano', 'wand'] as const;
+type InteractSectionId = 'style' | typeof GAME_SECTIONS[number] | SystemAccordionSectionId;
 
 const SYSTEM_ACCORDION_SECTIONS: readonly SystemAccordionSectionId[] = [
   'sysInput',
@@ -182,6 +180,7 @@ const DEFAULT_INTERACT_COLLAPSED: Record<InteractSectionId, boolean> = {
   fishing: true,
   treat: true,
   piano: true,
+  wand: true,
   sysInput: true,
   sysAudio: true,
   sysPrivacy: true,
@@ -582,6 +581,10 @@ const tilePianoSubEl = document.getElementById('tile-piano-sub') as HTMLSpanElem
 const wandTile = document.getElementById('tile-mode-wand');
 const wandButton = document.querySelector<HTMLButtonElement>('#btn-tile-wand');
 const wandSubtitle = document.getElementById('tile-wand-sub');
+const wandCard = document.getElementById('wand-card');
+const wandStyles = document.getElementById('wand-styles');
+const wandIcons = document.querySelectorAll<HTMLElement>('#btn-tile-wand .interact-tile-icon, #quick-action-wand .quick-action-icon');
+const wandEmoji: Record<WandStyle, string> = { flower: '🌸', feather: '🪶', mouse: '🐭' };
 let wandLaunching = false;
 let wandFailed = false;
 const btnPianoDockPinEl = document.getElementById('btn-piano-dock-pin') as HTMLButtonElement | null;
@@ -1429,6 +1432,14 @@ function syncFishingUI(): void {
 function syncWandTile(): void {
   if (!wandTile || !wandButton || !wandSubtitle) return;
   wandTile.hidden = !isMacPlatform();
+  if (wandCard) wandCard.hidden = wandTile.hidden;
+  const style = settings.wandStyle ?? 'feather';
+  wandIcons.forEach(icon => { icon.textContent = wandEmoji[style]; });
+  wandStyles?.querySelectorAll('button').forEach(btn => {
+    const selected = btn.value === style;
+    btn.setAttribute('aria-pressed', String(selected));
+    btn.classList.toggle('active', selected);
+  });
   const needs3d = settings.renderMode === '2d' || settings.catBreed !== 'black';
   const otherGame = fishingState.active || cafeActive || pianoActive;
   wandButton.disabled = needs3d || otherGame || wandLaunching;
@@ -1436,7 +1447,7 @@ function syncWandTile(): void {
     : otherGame ? 'wand.busy'
       : wandFailed ? 'wand.error'
         : 'wand.mode';
-  wandSubtitle.textContent = t(label);
+  wandSubtitle.textContent = label === 'wand.mode' ? t(`wand.${style}`) : t(label);
   wandButton.title = t(label);
   if (quickWandBtn) {
     quickWandBtn.disabled = wandButton.disabled;
@@ -1576,6 +1587,7 @@ function syncInteractCollapseUI(): void {
   if (tileModePianoEl) {
     tileModePianoEl.classList.toggle('is-drawer-open', !interactCollapsed.piano);
   }
+  wandTile?.classList.toggle('is-drawer-open', !interactCollapsed.wand);
   syncStreamTabUI();
 }
 
@@ -2155,6 +2167,26 @@ async function bootstrap(): Promise<void> {
     resolveInitReady = resolve;
   });
 
+  if (wandStyles && isMacPlatform()) {
+    for (const style of WAND_STYLES) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.value = style;
+      button.className = 'game-option-card';
+      const preview = document.createElement('canvas');
+      preview.setAttribute('aria-hidden', 'true');
+      drawWand(preview, style);
+      const label = document.createElement('span');
+      label.className = 'game-option-label';
+      label.dataset.i18n = `wand.${style}`;
+      button.append(preview, label);
+      button.addEventListener('click', () => {
+        void initReadyPromise.then(() => applySettingsPatch({ wandStyle: style }));
+      });
+      wandStyles.append(button);
+    }
+  }
+
   // Register menu click delegation immediately so fast clicks right after side-menu
   // recreation (post 25s idle destroy) are queued behind initial IPC load rather than dropped.
   menuEl.addEventListener('click', (e) => {
@@ -2193,10 +2225,10 @@ async function bootstrap(): Promise<void> {
         const nextCollapsed = !interactCollapsed[section];
         interactCollapsed[section] = nextCollapsed;
         // Only one game settings drawer can be open at a time.
-        if (!nextCollapsed && (section === 'fishing' || section === 'treat' || section === 'piano')) {
-          if (section !== 'fishing') interactCollapsed.fishing = true;
-          if (section !== 'treat') interactCollapsed.treat = true;
-          if (section !== 'piano') interactCollapsed.piano = true;
+        if (!nextCollapsed && GAME_SECTIONS.some(game => game === section)) {
+          for (const other of GAME_SECTIONS) {
+            if (other !== section) interactCollapsed[other] = true;
+          }
         }
         // Keep the 5 System Tab accordion sections mutually exclusive so System tab never balloons
         const isSysAcc = (SYSTEM_ACCORDION_SECTIONS as readonly string[]).includes(section);

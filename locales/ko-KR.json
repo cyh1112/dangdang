@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "고양이 낚싯대",
+    "style": "낚싯대 장난감 종류",
+    "flower": "꽃",
+    "feather": "깃털",
+    "mouse": "쥐",
     "hint": "낚싯대를 움직여 당당이가 쫓게 해 보세요",
     "exit": "종료",
     "caught": "잡은 횟수 {count}회",

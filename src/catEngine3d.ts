@@ -7083,12 +7083,19 @@ export class KuroCatEngine3D {
 
   // ---- External 3D Fishing Mode Hook & Permanent 1% Golden Crown ----
 
+  private projectWandPart(part: THREE.Object3D, center: { x: number; y: number }, width: number, height: number) {
+    const p = part.getWorldPosition(this.tmpV1).project(this.camera);
+    return { x: center.x + p.x * width * 0.5, y: center.y - p.y * height * 0.5 };
+  }
+
+  public projectWandHead(center: { x: number; y: number }, width: number, height: number) {
+    this.camera.updateMatrixWorld(false);
+    return this.projectWandPart(this.headMount, center, width, height);
+  }
+
   public projectWandFrontPaws(center: { x: number; y: number }, width: number, height: number) {
     this.camera.updateMatrixWorld(false);
-    return this.arms.map(({ paw }) => {
-      const p = paw.getWorldPosition(this.tmpV1).project(this.camera);
-      return { x: center.x + p.x * width * 0.5, y: center.y - p.y * height * 0.5 };
-    });
+    return this.arms.map(({ paw }) => this.projectWandPart(paw, center, width, height));
   }
 
   public setWandPose(pose: WandPose, advance?: (dt: number) => void): void {

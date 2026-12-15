@@ -6,6 +6,7 @@ import { buildNameTagConfigForCat, type CatNameTagMap } from './catNameTag';
 import { DEFAULT_BUILTIN_CATS } from './catSkins';
 import { applyDomTranslations, localeDirection, setActiveLocaleAsync, t } from './i18n';
 import { WandChase } from './wandChase';
+import { drawWand, type WandStyle } from './wandCursor';
 import './wandGame.css';
 
 interface Launch {
@@ -20,6 +21,7 @@ interface Settings {
   collarColor?: CollarColorId;
   catNameTags?: CatNameTagMap;
   fpsCap?: number;
+  wandStyle?: WandStyle;
 }
 
 const native = isTauri();
@@ -29,6 +31,8 @@ const actor = document.querySelector<HTMLElement>('#wand-actor')!;
 const canvas = document.querySelector<HTMLCanvasElement>('#wand-cat')!;
 const exit = document.querySelector<HTMLButtonElement>('#wand-exit')!;
 const catchRing = document.querySelector<HTMLElement>('#wand-catch')!;
+const speech = document.querySelector<HTMLElement>('#wand-speech')!;
+const controls = document.querySelector<HTMLElement>('.wand-controls')!;
 const score = document.querySelector<HTMLOutputElement>('#wand-score')!;
 let cat: KuroCatEngine3D | undefined;
 let closing = false;
@@ -45,33 +49,9 @@ async function closeGame(): Promise<void> {
   }
 }
 
-function setWandCursor(): void {
+function setWandCursor(style: WandStyle): void {
   const art = document.createElement('canvas');
-  art.width = art.height = 48;
-  const ctx = art.getContext('2d');
-  if (!ctx) return;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(42, 42);
-  ctx.quadraticCurveTo(32, 29, 19, 18);
-  ctx.quadraticCurveTo(18, 13, 12, 10);
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = '#42283b';
-  ctx.stroke();
-  ctx.lineWidth = 2.7;
-  ctx.strokeStyle = '#ffdb92';
-  ctx.stroke();
-  for (const [x, y, color] of [[5, 4, '#fd9eb7'], [15, 3, '#ffd575'], [3, 13, '#91e4df']] as const) {
-    ctx.beginPath();
-    ctx.moveTo(18, 18);
-    ctx.quadraticCurveTo(x - 3, y + 6, x, y);
-    ctx.quadraticCurveTo(x + 11, y - 2, 18, 18);
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.strokeStyle = '#42283b';
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-  }
+  drawWand(art, style);
   playfield.style.setProperty('--wand-cursor', `url("${art.toDataURL('image/png')}") 9 9, crosshair`);
 }
 
@@ -92,7 +72,7 @@ async function start(): Promise<void> {
   actor.style.height = `${initial.size}px`;
   const chase = new WandChase(initial, initial.size);
   actor.style.transform = `translate3d(${initial.x - actorWidth / 2}px, ${initial.y - initial.size / 2}px, 0)`;
-  setWandCursor();
+  setWandCursor(settings.wandStyle ?? 'feather');
 
   const engine = new KuroCatEngine3D(canvas, { embedded: true, keyboardVisible: false, mousePropVisible: false });
   cat = engine;
@@ -105,15 +85,53 @@ async function start(): Promise<void> {
 
   let catches = 0;
   let effect: Animation | undefined;
+  let speechLayout: { width: number; height: number; controls: DOMRect; expires: number } | undefined;
+
+  function updateSpeech(caught: boolean): void {
+    const now = performance.now();
+    if (caught) {
+      speech.hidden = false;
+      speechLayout = {
+        width: speech.offsetWidth,
+        height: speech.offsetHeight,
+        controls: controls.getBoundingClientRect(),
+        expires: now + 2200,
+      };
+    }
+    if (!speechLayout) return;
+    if (now >= speechLayout.expires) {
+      speech.hidden = true;
+      speechLayout = undefined;
+      return;
+    }
+
+    const { width, height, controls: panel } = speechLayout;
+    const head = engine.projectWandHead(chase.position, actorWidth, initial.size);
+    const left = Math.max(6, Math.min(head.x - width / 2, innerWidth - width - 6));
+    const minTop = left + width > panel.left - 6 ? panel.bottom + 6 : 6;
+    const above = head.y - initial.size * 0.20 - 8 - height;
+    // Near the top edge leave room for the whole cat, including its landing pose.
+    const below = above < minTop;
+    const top = below ? Math.max(minTop, chase.position.y + initial.size * 0.36 + 8) : above;
+    speech.classList.toggle('below', below);
+    speech.style.left = `${left}px`;
+    speech.style.top = `${top}px`;
+    speech.style.setProperty('--tip-x', `${Math.max(10, Math.min(head.x - left, width - 10))}px`);
+  }
+
   engine.setExternalRenderHook(() => {
     const { x, y } = chase.position;
     actor.style.transform = `translate3d(${x - actorWidth / 2}px, ${y - initial.size / 2}px, 0)`;
-    if (!chase.canCatch) return;
-    const contact = chase.checkCatch(engine.projectWandFrontPaws(chase.position, actorWidth, initial.size));
+    const contact = chase.canCatch
+      ? chase.checkCatch(engine.projectWandFrontPaws(chase.position, actorWidth, initial.size))
+      : null;
+    if (contact) {
+      catches += 1;
+      score.hidden = false;
+      score.value = t('wand.caught', { count: catches });
+    }
+    if (contact || speechLayout) updateSpeech(!!contact);
     if (!contact) return;
-    catches += 1;
-    score.hidden = false;
-    score.value = t('wand.caught', { count: catches });
     catchRing.hidden = false;
     catchRing.style.left = `${contact.x - 15}px`;
     catchRing.style.top = `${contact.y - 15}px`;

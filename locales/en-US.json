@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "Cat wand",
+    "style": "Wand style",
+    "flower": "Flower",
+    "feather": "Feather",
+    "mouse": "Mouse",
     "hint": "Move the wand for Dangdang to chase",
     "exit": "Exit",
     "caught": "Catches: {count}",

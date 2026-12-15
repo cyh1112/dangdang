@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "猫じゃらし",
+    "style": "猫じゃらしの種類",
+    "flower": "花",
+    "feather": "羽根",
+    "mouse": "ネズミ",
     "hint": "猫じゃらしを動かして追いかけさせよう",
     "exit": "終了",
     "caught": "キャッチ {count} 回",

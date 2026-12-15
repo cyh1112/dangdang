@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "Varinha para gatos",
+    "style": "Estilo da varinha",
+    "flower": "Flor",
+    "feather": "Pena",
+    "mouse": "Rato",
     "hint": "Mova a varinha para Dangdang correr atrás dela",
     "exit": "Sair",
     "caught": "Capturas: {count}",

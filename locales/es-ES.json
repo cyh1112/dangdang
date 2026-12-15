@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "Varita para gatos",
+    "style": "Estilo de varita",
+    "flower": "Flor",
+    "feather": "Pluma",
+    "mouse": "Ratón",
     "hint": "Mueve la varita para que Dangdang la persiga",
     "exit": "Salir",
     "caught": "Capturas: {count}",

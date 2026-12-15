@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "逗猫棒",
+    "style": "逗猫棒样式",
+    "flower": "花",
+    "feather": "羽毛",
+    "mouse": "老鼠",
     "hint": "移动逗猫棒，让当当追过来",
     "exit": "退出",
     "caught": "抓到 {count} 次",

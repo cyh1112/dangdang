@@ -1,3 +1,5 @@
+@import './catSpeech.css';
+
 :root {
   font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
   color: #f7f5ed;
@@ -89,4 +91,19 @@ html, body {
 #wand-exit kbd {
   font-size: 10px;
   color: #e3dde8;
+}
+
+#wand-speech {
+  position: absolute;
+  white-space: nowrap;
+}
+
+#wand-speech::after {
+  left: calc(var(--tip-x) - 5px);
+}
+
+#wand-speech.below::after {
+  top: auto;
+  bottom: 100%;
+  border-color: transparent transparent #fff2e7;
 }

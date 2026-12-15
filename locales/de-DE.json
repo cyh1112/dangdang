@@ -6,6 +6,10 @@
   },
   "wand": {
     "title": "Katzenangel",
+    "style": "Katzenangel",
+    "flower": "Blume",
+    "feather": "Feder",
+    "mouse": "Maus",
     "hint": "Bewege die Angel, damit Dangdang hinterherjagt",
     "exit": "Beenden",
     "caught": "Gefangen: {count}",

@@ -904,7 +904,26 @@
                   <span class="interact-tile-sub" id="tile-wand-sub" role="status">3D 桌面追逐</span>
                 </span>
               </button>
+              <button
+                class="interact-tile-gear"
+                data-collapse-toggle="wand"
+                type="button"
+                aria-expanded="false"
+                aria-controls="wand-card"
+                aria-labelledby="wand-style-title"
+                data-i18n-title="wand.style"
+                title="逗猫棒样式"
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6"></path>
+                </svg>
+              </button>
             </div>
+
+            <section class="menu-card interact-inline-drawer is-collapsed" id="wand-card" data-collapse-card="wand" hidden>
+              <span class="card-title" id="wand-style-title" data-i18n="wand.style">逗猫棒样式</span>
+              <div class="game-option-grid" id="wand-styles" role="group" aria-labelledby="wand-style-title"></div>
+            </section>
 
             <section class="menu-card collapsible-section interact-inline-drawer is-collapsed" id="piano-card" data-collapse-card="piano">
               <button
