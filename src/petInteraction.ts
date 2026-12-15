@@ -1,4 +1,7 @@
+export type SmallIdleFidget = 'tilt' | 'ear' | 'look' | 'tail';
+
 export type PetEmotionId =
+  | SmallIdleFidget
   | 'happy'
   | 'angry'
   | 'boop'
@@ -6,7 +9,16 @@ export type PetEmotionId =
   | 'dizzy'
   | 'sleep'
   | 'curious'
-  | 'wake';
+  | 'wake'
+  | 'slow-blink'
+  | 'doze'
+  | 'yawn'
+  | 'stretch'
+  | 'groom'
+  | 'knead'
+  | 'wave'
+  | 'cheer'
+  | 'knit';
 
 export type PetTapZone = 'nose' | 'tail' | 'head' | 'chin' | 'body';
 
@@ -45,6 +57,16 @@ export interface PetInteractionTarget {
   triggerSleepDemo(): void;
   triggerCuriousDemo(duration?: number): void;
   triggerWakeDemo(): void;
+  triggerIdleFidget(kind: SmallIdleFidget): void;
+  triggerSlowBlinkDemo(): void;
+  triggerDozeDemo(): void;
+  triggerYawnDemo(): void;
+  triggerStretchDemo(): void;
+  triggerGroomDemo(): void;
+  triggerKneadDemo(): void;
+  triggerWaveDemo(): void;
+  triggerCheerDemo(): void;
+  startKnittingDemo?(): void;
   applyRemotePet(zone: 'head' | 'chin', petX?: number): void;
   applyRemoteTap(zone: PetTapZone): void;
   callCatByName?(): void;
@@ -62,7 +84,8 @@ export function applyPetInteraction(
     case 'emotion': {
       const durMs = ev.durationMs ?? 2800;
       const dur = is3d ? durMs / 1000 : durMs;
-      switch (String(ev.emotion || '').toLowerCase()) {
+      const emotion = String(ev.emotion || '').toLowerCase();
+      switch (emotion) {
         case 'happy':
         case 'pet':
           target.triggerHappyDemo(dur);
@@ -93,6 +116,39 @@ export function applyPetInteraction(
         case 'wake':
         case 'reset':
           target.triggerWakeDemo();
+          break;
+        case 'tilt':
+        case 'ear':
+        case 'look':
+        case 'tail':
+          target.triggerIdleFidget(emotion);
+          break;
+        case 'slow-blink':
+          target.triggerSlowBlinkDemo();
+          break;
+        case 'doze':
+          target.triggerDozeDemo();
+          break;
+        case 'yawn':
+          target.triggerYawnDemo();
+          break;
+        case 'stretch':
+          target.triggerStretchDemo();
+          break;
+        case 'groom':
+          target.triggerGroomDemo();
+          break;
+        case 'knead':
+          target.triggerKneadDemo();
+          break;
+        case 'wave':
+          target.triggerWaveDemo();
+          break;
+        case 'cheer':
+          target.triggerCheerDemo();
+          break;
+        case 'knit':
+          target.startKnittingDemo?.();
           break;
       }
       break;

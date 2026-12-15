@@ -24,7 +24,7 @@ import { BLACK_CAT_EYES, resolveCustomSkin, type CatSkinConfig, type ResolvedSki
 import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
 import { AnimeChibi2DRenderer } from './animeChibi2dRenderer';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
-import type { PetInteractionEvent, PetTapZone } from './petInteraction';
+import type { PetInteractionEvent, PetTapZone, SmallIdleFidget } from './petInteraction';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatPhase, type TreatStatusSnapshot } from './treatTypes';
 import {
   DEFAULT_TAIL_KEY_IDS,
@@ -3681,6 +3681,11 @@ export class KuroCatEngine {
     window.setTimeout(() => this.onKeyUp(vk), 170);
   }
 
+  public triggerIdleFidget(kind: SmallIdleFidget): void {
+    const duration = { tilt: 1900, ear: 460, look: 2100, tail: 1100 };
+    this.startIdleVignette(kind, duration[kind]);
+  }
+
   private startIdleVignette(kind: IdleFidget['kind'], dur: number, side: -1 | 1 = Math.random() < 0.5 ? -1 : 1): void {
     if (this.privacyMode || this.isAnimeSprite2DBreed()) return;
     const now = performance.now();
@@ -5500,9 +5505,7 @@ export class KuroCatEngine {
     }
     this.spineLean = this.spineLeanSpring.step(targetLean * peekCalm, dt);
 
-    // Screen-center gaze basis on desktop (prevents cats parked in a screen corner from
-    // permanently rolling their eyes toward the opposite corner!), smoothly blending into local
-    // window eye contact whenever the cursor approaches or hovers over the pet itself.
+    // Use the pet as the gaze origin. Natural mode softens distant glances.
     const eyeRefRelX = this.catCenterX / this.logicalW;
     const eyeRefRelY = (this.catTopY + 0.24 * this.catHeight) / this.logicalH;
     const localDx = this.cursorRelX - eyeRefRelX;
@@ -5511,24 +5514,15 @@ export class KuroCatEngine {
     const localGy = Math.tanh(localDy * 2.05);
     let gx = localGx;
     let gy = localGy;
-    if (this.eyeGazeMode === 'screen' && this.hasGlobalScreenCursor && !this.embedded) {
-      if (this.screenGazeAnchor) {
-        const anchored = computeAnchoredScreenGaze(
-          this.lastMouseNX,
-          this.lastMouseNY,
-          this.screenGazeAnchor,
-        );
+    if (this.eyeGazeMode === 'screen' && !this.embedded) {
+      if (this.screenGazeAnchor && this.hasGlobalScreenCursor) {
+        const anchored = computeAnchoredScreenGaze(this.lastMouseNX, this.lastMouseNY, this.screenGazeAnchor);
         gx = anchored.gx;
         gy = anchored.gyDown;
-      } else {
-        const screenDx = Math.max(-1, Math.min(1, (this.lastMouseNX - 0.5) * 2));
-        const screenDy = Math.max(-1, Math.min(1, (this.lastMouseNY - 0.5) * 2));
-        const screenGx = Math.tanh(screenDx * 1.15);
-        const screenGy = Math.tanh(screenDy * (screenDy < 0 ? 0.85 : 1.05));
-        const localDist = Math.hypot(localDx, localDy);
-        const localBlend = this.cursorOverCat ? 1 : 1 - smoothstep(0.38, 0.82, localDist);
-        gx = screenGx * (1 - localBlend) + localGx * localBlend;
-        gy = screenGy * (1 - localBlend) + localGy * localBlend;
+      } else if (!this.screenGazeAnchor && !this.cursorOverCat) {
+        const strength = 1 - 0.4 * smoothstep(0.38, 0.82, Math.hypot(localDx, localDy));
+        gx *= strength;
+        gy *= strength;
       }
     }
 

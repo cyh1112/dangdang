@@ -3093,39 +3093,18 @@ fn compute_hover_fade_active(
     }
 }
 
-/// Decides whether `start_hit_test_loop` needs to emit a `kuro-cursor` WebView event (#161).
-#[allow(clippy::too_many_arguments)]
+/// Sends pet-relative cursor updates even when the cursor is far from the pet.
 fn should_emit_kuro_cursor(
     state_changed: bool,
-    cursor_moved: bool,
     gap_elapsed: bool,
-    inside_pet: bool,
-    last_inside_pet: bool,
-    over_cat: bool,
-    last_over_cat: bool,
-    alt_override: bool,
-    last_alt_override: bool,
-    near_local_gaze: bool,
-    last_near_local_gaze: bool,
-    eye_gaze_is_window: bool,
-    has_recent_global_mouse: bool,
+    current: (f64, f64),
+    previous: Option<(f64, f64)>,
 ) -> bool {
-    if state_changed {
-        return true;
-    }
-    if !cursor_moved || !gap_elapsed {
-        return false;
-    }
-    eye_gaze_is_window
-        || !has_recent_global_mouse
-        || inside_pet
-        || last_inside_pet
-        || over_cat
-        || last_over_cat
-        || alt_override
-        || last_alt_override
-        || near_local_gaze
-        || last_near_local_gaze
+    state_changed
+        || (gap_elapsed
+            && previous.map_or(true, |(x, y)| {
+                (current.0 - x).abs() > 0.002 || (current.1 - y).abs() > 0.002
+            }))
 }
 
 fn start_hit_test_loop(app: AppHandle) {
@@ -3133,12 +3112,12 @@ fn start_hit_test_loop(app: AppHandle) {
         .name("kuro-kylin-hittest".to_string())
         .spawn(move || {
             let mut last_cursor: (i32, i32) = (i32::MIN, i32::MIN);
+            let mut last_pet_cursor = None;
             let mut last_over_cat = false;
             let mut last_inside_pet = false;
             let mut last_alt_override = false;
             let mut last_effective_locked = false;
             let mut last_hover_fade = false;
-            let mut last_near_local_gaze = false;
             let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
             let mut last_region_spec: Option<LinuxInputRegionSpec> = None;
             let mut last_mon_sync = Instant::now() - Duration::from_secs(10);
@@ -3202,7 +3181,6 @@ fn start_hit_test_loop(app: AppHandle) {
                     layout_str,
                     scale,
                     is_2d_stage,
-                    eye_gaze_is_window,
                 ) = {
                     let s = state.settings.lock().unwrap();
                     let hf_mode: &'static str = match s.hover_fade_mode.as_str() {
@@ -3219,7 +3197,6 @@ fn start_hit_test_loop(app: AppHandle) {
                         s.scale,
                         s.cat_breed == "dafeiyu"
                             || (s.render_mode == "2d" && s.cat_breed != "naiwa"),
-                        s.eye_gaze_mode == "window",
                     )
                 };
                 let layout_static: &'static str = match layout_str.as_str() {
@@ -3503,8 +3480,6 @@ fn start_hit_test_loop(app: AppHandle) {
                     Duration::from_millis(45)
                 };
                 let gap_elapsed = last_cursor_emit.elapsed() >= min_emit_gap;
-                let near_local_gaze = (pet_rx - 0.5).hypot(pet_ry - 0.42) <= 0.95;
-                let has_recent_global_mouse = input_hook::has_recent_global_mouse_emit(1_500);
 
                 if cursor_moved
                     && gap_elapsed
@@ -3513,28 +3488,15 @@ fn start_hit_test_loop(app: AppHandle) {
                     input_hook::linux_hook::emit_polled_mouse_move(cx, cy);
                 }
 
-                if should_emit_kuro_cursor(
-                    state_changed,
-                    cursor_moved,
-                    gap_elapsed,
-                    inside_pet,
-                    last_inside_pet,
-                    over_cat,
-                    last_over_cat,
-                    alt_override,
-                    last_alt_override,
-                    near_local_gaze,
-                    last_near_local_gaze,
-                    eye_gaze_is_window,
-                    has_recent_global_mouse,
-                ) {
+                let pet_cursor = (pet_rx, pet_ry);
+                if should_emit_kuro_cursor(state_changed, gap_elapsed, pet_cursor, last_pet_cursor) {
+                    last_pet_cursor = Some(pet_cursor);
                     last_cursor = (cx, cy);
                     last_over_cat = over_cat;
                     last_inside_pet = inside_pet;
                     last_alt_override = alt_override;
                     last_effective_locked = effective_locked;
                     last_hover_fade = hover_fade_active;
-                    last_near_local_gaze = near_local_gaze;
                     last_cursor_emit = Instant::now();
                     let _ = app.emit_to(
                         "main",
@@ -4699,6 +4661,8 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 "sleep" | "nap" => "sleep",
                 "curious" => "curious",
                 "wake" | "reset" => "wake",
+                "tilt" | "ear" | "slow-blink" | "look" | "tail" | "doze" | "yawn" | "stretch"
+                | "groom" | "knead" | "wave" | "cheer" | "knit" => emotion.as_str(),
                 _ => return json_ok(Value::Null),
             };
             let payload = json!({

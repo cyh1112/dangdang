@@ -13,7 +13,7 @@ import { formatBubbleForVk, type KeyboardLayoutId, type KeySpec } from './keyboa
 import type { PadPoint } from './trackpad';
 import type { CatHitZone, PeekEdge } from './catEngine';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
-import type { PetInteractionEvent, PetTapZone } from './petInteraction';
+import type { PetInteractionEvent, PetTapZone, SmallIdleFidget } from './petInteraction';
 import { catAudio, sampleTailYowlMouth } from './audio';
 import { CastHandover, disposeSharedActorLayer } from './siameseHandover';
 import { castContact, isCastSkin } from './handoverLite/cast';
@@ -5912,6 +5912,7 @@ export class KuroCatEngine3D {
   }
 
   public triggerSleepDemo(): void {
+    this.stopKnitting();
     this.isCross = false;
     this.annoy = 0;
     this.curiousUntil = -100;
@@ -5919,6 +5920,7 @@ export class KuroCatEngine3D {
     this.asleep = true;
     this.lastInput = this.elapsed - 90;
     this.nextZ = this.elapsed + 0.45;
+    this.wakeRendering();
   }
 
   public triggerTailPatDemo(): void {
@@ -5968,6 +5970,11 @@ export class KuroCatEngine3D {
     this.tailYowlAmt = 0;
     this.tailYowlWidth = 1;
     this.wakeRendering();
+  }
+
+  public triggerIdleFidget(kind: SmallIdleFidget): void {
+    const duration = { tilt: 1.9, ear: 0.46, look: 2.1, tail: 1.1 };
+    this.startIdleVignette(kind, duration[kind]);
   }
 
   private startIdleVignette(kind: IdleAct3D['kind'], durSec: number, side: -1 | 1 = Math.random() < 0.5 ? -1 : 1): void {
@@ -7334,9 +7341,13 @@ export class KuroCatEngine3D {
   }
 
   public startKnittingDemo(): void {
-    if (!this.canActiveBreedKnit()) return;
-    this.asleep = false;
-    this.knittingFinishedThisIdle = false;
+    if (this.privacyMode || this.knittingActive || !this.canActiveBreedKnit()) return;
+    this.wake();
+    this.wakeAt = -100;
+    this.curiousUntil = -100;
+    this.boopUntil = -100;
+    this.chinUntil = -100;
+    this.dizzyUntil = -100;
     this.beginKnittingSession();
   }
 
@@ -9025,9 +9036,7 @@ export class KuroCatEngine3D {
       hp.mesh.rotation.z = scruff * scruffSwingClamped * 0.14 - mouseTiltZ * (1 - scruff);
     }
 
-    // 5) Head pose & silky eye tracking (eye-centered radial vector in 'window' mode so tiny
-    //    scaled cats point accurately toward faraway cursors without pinning to a 45° corner,
-    //    and per-monitor screen-center basis in 'screen' mode with smooth local eye-contact blend!)
+    // Use the pet as the gaze origin. Natural mode softens distant glances.
     const eyeDx = (this.lastCursorRelX - 0.49) * 2;
     const eyeDy = (0.37 - this.lastCursorRelY) * 2;
     const eyeDist = Math.hypot(eyeDx, eyeDy);
@@ -9036,26 +9045,15 @@ export class KuroCatEngine3D {
     const localGy = eyeDy * radialScale;
     let gx = localGx;
     let gy = localGy;
-    if (this.eyeGazeMode === 'screen' && this.hasGlobalScreenCursor && !this.embedded) {
-      if (this.screenGazeAnchor) {
-        const anchored = computeAnchoredScreenGaze(
-          this.lastMouseNX,
-          this.lastMouseNY,
-          this.screenGazeAnchor,
-        );
+    if (this.eyeGazeMode === 'screen' && !this.embedded) {
+      if (this.screenGazeAnchor && this.hasGlobalScreenCursor) {
+        const anchored = computeAnchoredScreenGaze(this.lastMouseNX, this.lastMouseNY, this.screenGazeAnchor);
         gx = anchored.gx;
         gy = anchored.gyUp;
-      } else {
-        const screenDx = clamp((this.lastMouseNX - 0.5) * 2, -1, 1);
-        // 3D gaze +Y is UP, whereas lastMouseNY is Y-down (0 = top edge, 1 = bottom edge)
-        const screenDyUp = clamp((0.5 - this.lastMouseNY) * 2, -1, 1);
-        const screenGx = Math.tanh(screenDx * 1.15);
-        // Keep upward gaze gentle so working near the top of the screen never looks like rolling eyes back
-        const screenGy = Math.tanh(screenDyUp * (screenDyUp > 0 ? 0.82 : 1.05));
-        const localDist = Math.hypot(this.lastCursorRelX - 0.49, this.lastCursorRelY - 0.37);
-        const localBlend = this.cursorOverCat ? 1 : 1 - smoothstep(0.38, 0.82, localDist);
-        gx = mix(screenGx, localGx, localBlend);
-        gy = mix(screenGy, localGy, localBlend);
+      } else if (!this.screenGazeAnchor && !this.cursorOverCat) {
+        const strength = 1 - 0.4 * smoothstep(0.38, 0.82, eyeDist * 0.5);
+        gx *= strength;
+        gy *= strength;
       }
     }
     const lookCursor = t - this.cursorActiveAt < 2.5;

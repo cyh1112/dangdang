@@ -574,7 +574,6 @@ static PEN_EPOCH: OnceLock<Instant> = OnceLock::new();
 static PEN_LAST_SEEN_MS: AtomicU64 = AtomicU64::new(0);
 static MOUSE_LAST_SEEN_MS: AtomicU64 = AtomicU64::new(0);
 static FOCUS_TRIGGER_INPUT_MS: AtomicU64 = AtomicU64::new(0);
-static GLOBAL_MOUSE_EMIT_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "linux")]
 static LAST_WORK_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -635,17 +634,6 @@ pub(crate) fn record_focus_trigger_input() {
 /// moving the cursor/reading, yet react instantly the moment they click or press Tab/type.
 pub fn has_recent_key_or_click(window_ms: u64) -> bool {
     let ts = FOCUS_TRIGGER_INPUT_MS.load(Ordering::Relaxed);
-    if ts == 0 {
-        return false;
-    }
-    monotonic_ms().saturating_sub(ts) <= window_ms
-}
-
-/// Returns `true` when the global input hook has emitted a `MouseMove` event within `window_ms`.
-/// Used by `start_hit_test_loop` to avoid redundant off-pet `kuro-cursor` WebView IPC while
-/// `kuro-input` (`MouseMove`) is already driving screen-mode eye gaze (#161).
-pub fn has_recent_global_mouse_emit(window_ms: u64) -> bool {
-    let ts = GLOBAL_MOUSE_EMIT_MS.load(Ordering::Relaxed);
     if ts == 0 {
         return false;
     }
@@ -1253,9 +1241,6 @@ pub fn start_global_hooks(app: AppHandle) {
         };
 
         let emit_input = |app: &AppHandle, ev: InputEvent| {
-            if matches!(ev, InputEvent::MouseMove { .. }) {
-                GLOBAL_MOUSE_EMIT_MS.store(monotonic_ms(), Ordering::Relaxed);
-            }
             crate::obs::broadcast_input(&ev);
             #[cfg(target_os = "macos")]
             {

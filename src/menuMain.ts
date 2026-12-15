@@ -1834,6 +1834,7 @@ function syncUI(): void {
   renderBreedPills();
 
   const renderMode = settings.renderMode === '2d' ? '2d' : '3d';
+  document.getElementById('btn-idle-knit')?.toggleAttribute('hidden', renderMode !== '3d');
   const collarColor =
     settings.collarColor === 'red' ||
     settings.collarColor === 'blue' ||

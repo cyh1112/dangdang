@@ -7159,7 +7159,6 @@ async function bootstrap(): Promise<void> {
   let resolveLinuxMouseUp: (() => void) | null = null;
   let lastCatTapAt = 0;
   let lastAgentMouseInputAt = 0;
-  let lastGlobalMouseMoveAt = 0;
   let lastPointerClientX = -1;
   let lastPointerClientY = -1;
   let lastKbKeyHover = false;
@@ -7392,7 +7391,6 @@ async function bootstrap(): Promise<void> {
           break;
         }
         const moveNow = performance.now();
-        lastGlobalMouseMoveAt = moveNow;
         if (moveNow - lastAgentMouseInputAt >= 180) {
           lastAgentMouseInputAt = moveNow;
           agentCompanion.notifyRealUserInput();
@@ -7953,15 +7951,11 @@ async function bootstrap(): Promise<void> {
   let lastPetHover = false;
   let lastBackendCursorAt = 0;
   let prevInsideWindow = false;
-  let prevOverCat = false;
-  let prevAltOverride = false;
-  let prevNearLocalGaze = false;
   const handleKuroCursor = (c: WindowCursorInfo): void => {
     if (!c) return;
     lastBackendCursorAt = performance.now();
     const nextAltOverride = Boolean(c.altOverride);
     const nextHoverFade = Boolean(c.hoverFade);
-    const altChanged = nextAltOverride !== prevAltOverride;
     altOverride = nextAltOverride;
     setHoverFadeState(nextHoverFade, nextAltOverride);
 
@@ -8005,32 +7999,12 @@ async function bootstrap(): Promise<void> {
       engine3d?.onNameTagPointerMove(-9999, -9999);
     }
 
-    // In default 'screen' eye-gaze mode, `kuro-input` mouseMove already drives global eye gaze
-    // once the cursor is outside the pet's local-gaze blend halo (dist > 0.82). Skip redundant
-    // `onWindowCursor` calls & wakeRendering() while drafting/working far away from the pet (#152),
-    // unless global `mouseMove` is silent (> 1.5s, e.g. missing XRecord) so eye tracking stays live.
-    const nearLocalGaze = Math.hypot(c.relX - 0.5, c.relY - 0.42) <= 0.9;
-    const globalMouseSilent = performance.now() - lastGlobalMouseMoveAt > 1500;
-    const needsWindowCursor =
-      settings.eyeGazeMode === 'window' ||
-      globalMouseSilent ||
-      c.insideWindow ||
-      prevInsideWindow ||
-      c.overCat ||
-      prevOverCat ||
-      nextAltOverride ||
-      altChanged ||
-      nearLocalGaze ||
-      prevNearLocalGaze;
-    if (needsWindowCursor && !fishingSnapshot.active && !cafeModeActive && !pianoModeActive) {
+    if (!fishingSnapshot.active && !cafeModeActive && !pianoModeActive) {
       if (active3d && engine3d) engine3d.onWindowCursor(c.relX, c.relY, c.overCat);
       else engine?.onWindowCursor(c.relX, c.relY, c.overCat);
     }
 
     prevInsideWindow = handledInside;
-    prevOverCat = Boolean(c.overCat);
-    prevAltOverride = nextAltOverride;
-    prevNearLocalGaze = nearLocalGaze;
 
     if (pianoModeActive) {
       pianoController?.setStagePointerInside(Boolean(c.insideWindow));

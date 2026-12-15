@@ -4771,4 +4771,28 @@ html.win7-ulw-mode .inline-wardrobe-strip {
   transform: scale(0.92);
 }
 
+.idle-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.idle-actions-grid .quick-emo-btn {
+  height: auto;
+  min-height: 27px;
+  padding: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.idle-actions-grid .quick-emo-btn[hidden] {
+  display: none;
+}
+
+.idle-actions-grid .quick-emo-btn.is-fired {
+  background: rgba(200, 245, 56, 0.14);
+  border-color: rgba(200, 245, 56, 0.42);
+}
+
 

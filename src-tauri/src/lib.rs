@@ -885,42 +885,18 @@ impl MacDisplaySleepTracker {
     }
 }
 
-/// Decides whether `start_hit_test_loop` needs to emit a `kuro-cursor` WebView event (#161).
-/// In default `"screen"` gaze mode, `kuro-input` (`MouseMove`) already drives global eye gaze
-/// once the cursor leaves the pet's local-gaze halo (`hypot(rx-0.5, ry-0.42) > 0.95`), so
-/// suppressing off-pet `kuro-cursor` events avoids redundant WKWebView/WebView2 IPC.
-#[allow(clippy::too_many_arguments)]
+/// Sends pet-relative cursor updates even when the cursor is far from the pet.
 fn should_emit_kuro_cursor(
     state_changed: bool,
-    cursor_moved: bool,
     gap_elapsed: bool,
-    inside_pet: bool,
-    last_inside_pet: bool,
-    over_cat: bool,
-    last_over_cat: bool,
-    alt_override: bool,
-    last_alt_override: bool,
-    near_local_gaze: bool,
-    last_near_local_gaze: bool,
-    eye_gaze_is_window: bool,
-    has_recent_global_mouse: bool,
+    current: (f64, f64),
+    previous: Option<(f64, f64)>,
 ) -> bool {
-    if state_changed {
-        return true;
-    }
-    if !cursor_moved || !gap_elapsed {
-        return false;
-    }
-    eye_gaze_is_window
-        || !has_recent_global_mouse
-        || inside_pet
-        || last_inside_pet
-        || over_cat
-        || last_over_cat
-        || alt_override
-        || last_alt_override
-        || near_local_gaze
-        || last_near_local_gaze
+    state_changed
+        || (gap_elapsed
+            && previous.map_or(true, |(x, y)| {
+                (current.0 - x).abs() > 0.002 || (current.1 - y).abs() > 0.002
+            }))
 }
 
 static LIVE_WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
@@ -4556,7 +4532,8 @@ async fn broadcast_pet_interaction(
 
 #[tauri::command]
 async fn trigger_pet_emotion(app: AppHandle, emotion: String) {
-    let clean = match emotion.trim().to_ascii_lowercase().as_str() {
+    let normalized = emotion.trim().to_ascii_lowercase();
+    let clean = match normalized.as_str() {
         "happy" | "pet" => "happy",
         "angry" | "cross" => "angry",
         "boop" | "sneeze" => "boop",
@@ -4565,6 +4542,8 @@ async fn trigger_pet_emotion(app: AppHandle, emotion: String) {
         "sleep" | "nap" => "sleep",
         "curious" => "curious",
         "wake" | "reset" => "wake",
+        "tilt" | "ear" | "slow-blink" | "look" | "tail" | "doze" | "yawn" | "stretch" | "groom"
+        | "knead" | "wave" | "cheer" | "knit" => normalized.as_str(),
         _ => return,
     };
     let payload = serde_json::json!({
@@ -9133,12 +9112,12 @@ fn start_hit_test_loop(
         #[cfg(not(target_os = "linux"))]
         let mut last_ignore: Option<bool> = None;
         let mut last_cursor: (i32, i32) = (i32::MIN, i32::MIN);
+        let mut last_pet_cursor = None;
         let mut last_over_cat = false;
         let mut last_inside_pet = false;
         let mut last_alt_override = false;
         let mut last_effective_locked = false;
         let mut last_hover_fade = false;
-        let mut last_near_local_gaze = false;
         let mut last_cursor_emit = Instant::now() - Duration::from_secs(1);
         let mut sleep_ms: u64 = 25;
         #[cfg(windows)]
@@ -9714,7 +9693,6 @@ fn start_hit_test_loop(
                 layout_str,
                 cur_scale,
                 is_2d_stage,
-                eye_gaze_is_window,
                 wide_desk_hit_area,
             ) = {
                 let s = settings.lock().unwrap();
@@ -9739,7 +9717,6 @@ fn start_hit_test_loop(
                     layout,
                     s.scale.clamp(0.20, 1.50),
                     use_2d,
-                    s.eye_gaze_mode == "window",
                     !cfg!(target_os = "macos")
                         || s.tablet_mode == "tablet"
                         || (s.tablet_mode == "auto" && game_detect::is_tablet_active())
@@ -10436,6 +10413,7 @@ fn start_hit_test_loop(
                 || alt_override != last_alt_override
                 || effective_locked != last_effective_locked
                 || hover_fade_active != last_hover_fade;
+            #[cfg(target_os = "linux")]
             let cursor_moved = last_cursor.0 == i32::MIN
                 || (cx - last_cursor.0).abs() > 1
                 || (cy - last_cursor.1).abs() > 1;
@@ -10448,8 +10426,6 @@ fn start_hit_test_loop(
                 Duration::from_millis(45)
             };
             let gap_elapsed = last_cursor_emit.elapsed() >= min_emit_gap;
-            let near_local_gaze = (pet_rx - 0.5).hypot(pet_ry - 0.42) <= 0.95;
-            let has_recent_global_mouse = input_hook::has_recent_global_mouse_emit(1_500);
 
             #[cfg(target_os = "linux")]
             if cursor_moved
@@ -10459,28 +10435,15 @@ fn start_hit_test_loop(
                 input_hook::linux_hook::emit_polled_mouse_move(cx, cy);
             }
 
-            if should_emit_kuro_cursor(
-                state_changed,
-                cursor_moved,
-                gap_elapsed,
-                inside_pet,
-                last_inside_pet,
-                over_cat,
-                last_over_cat,
-                alt_override,
-                last_alt_override,
-                near_local_gaze,
-                last_near_local_gaze,
-                eye_gaze_is_window,
-                has_recent_global_mouse,
-            ) {
+            let pet_cursor = (pet_rx, pet_ry);
+            if should_emit_kuro_cursor(state_changed, gap_elapsed, pet_cursor, last_pet_cursor) {
+                last_pet_cursor = Some(pet_cursor);
                 last_cursor = (cx, cy);
                 last_over_cat = over_cat;
                 last_inside_pet = inside_pet;
                 last_alt_override = alt_override;
                 last_effective_locked = effective_locked;
                 last_hover_fade = hover_fade_active;
-                last_near_local_gaze = near_local_gaze;
                 last_cursor_emit = Instant::now();
                 let cursor_info = WindowCursorInfo {
                     rel_x: pet_rx,
@@ -14194,36 +14157,15 @@ mod side_menu_layout_tests {
     }
 
     #[test]
-    fn kuro_cursor_emit_skips_far_off_pet_noise_in_screen_gaze_mode() {
-        // Far from pet in default screen gaze mode with active global mouse hook -> suppress IPC
-        assert!(!super::should_emit_kuro_cursor(
-            false, true, true, false, false, false, false, false, false, false, false, false, true
-        ));
-        // Entering or leaving local-gaze halo -> must emit
-        assert!(super::should_emit_kuro_cursor(
-            false, true, true, false, false, false, false, false, false, true, false, false, true
-        ));
-        assert!(super::should_emit_kuro_cursor(
-            false, true, true, false, false, false, false, false, false, false, true, false, true
-        ));
-        // Inside pet or state transition -> always emit
-        assert!(super::should_emit_kuro_cursor(
-            false, true, true, true, false, false, false, false, false, true, false, false, true
-        ));
-        assert!(super::should_emit_kuro_cursor(
-            true, false, false, false, false, false, false, false, false, false, false, false, true
-        ));
-        // Window eye-gaze mode or missing global mouse hook -> emit so eye gaze stays responsive
-        assert!(super::should_emit_kuro_cursor(
-            false, true, true, false, false, false, false, false, false, false, false, true, true
-        ));
-        assert!(super::should_emit_kuro_cursor(
-            false, true, true, false, false, false, false, false, false, false, false, false, false
-        ));
-        // Rate-limited when no state change
-        assert!(!super::should_emit_kuro_cursor(
-            false, true, false, true, true, true, true, false, false, true, true, true, false
-        ));
+    fn kuro_cursor_emits_far_pet_relative_changes_and_hover_transitions() {
+        let last = Some((-2.0, 0.4));
+        assert!(super::should_emit_kuro_cursor(false, true, (-1.5, 0.4), last));
+        assert!(super::should_emit_kuro_cursor(false, true, (-2.0, 0.5), last));
+        assert!(!super::should_emit_kuro_cursor(false, true, (-2.0, 0.4), last));
+        assert!(!super::should_emit_kuro_cursor(false, true, (-2.001, 0.401), last));
+        assert!(!super::should_emit_kuro_cursor(false, false, (-1.5, 0.4), last));
+        assert!(super::should_emit_kuro_cursor(true, false, (-2.0, 0.4), last));
+        assert!(super::should_emit_kuro_cursor(false, true, (-2.0, 0.4), None));
     }
 
     #[test]

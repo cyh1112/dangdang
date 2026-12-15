@@ -1014,6 +1014,28 @@
             </section>
           </div>
 
+          <section class="menu-card" id="idle-actions-card" aria-labelledby="idle-actions-title">
+            <div class="card-head">
+              <span class="card-title" id="idle-actions-title" data-i18n="menu.idle_actions">待机动作</span>
+            </div>
+            <div class="idle-actions-grid">
+              <button class="quick-emo-btn" type="button" data-emotion="tilt" data-i18n="menu.idle_action_tilt">歪头</button>
+              <button class="quick-emo-btn" type="button" data-emotion="ear" data-i18n="menu.idle_action_ear">抖耳朵</button>
+              <button class="quick-emo-btn" type="button" data-emotion="slow-blink" data-i18n="menu.idle_action_slow_blink">慢眨眼</button>
+              <button class="quick-emo-btn" type="button" data-emotion="look" data-i18n="menu.idle_action_look">左右张望</button>
+              <button class="quick-emo-btn" type="button" data-emotion="tail" data-i18n="menu.idle_action_tail">甩尾巴</button>
+              <button class="quick-emo-btn" type="button" data-emotion="doze" data-i18n="menu.idle_action_doze">打瞌睡</button>
+              <button class="quick-emo-btn" type="button" data-emotion="yawn" data-i18n="menu.idle_action_yawn">打哈欠</button>
+              <button class="quick-emo-btn" type="button" data-emotion="stretch" data-i18n="menu.idle_action_stretch">伸懒腰</button>
+              <button class="quick-emo-btn" type="button" data-emotion="groom" data-i18n="menu.idle_action_groom">舔爪洗脸</button>
+              <button class="quick-emo-btn" type="button" data-emotion="knead" data-i18n="menu.idle_action_knead">踩奶</button>
+              <button class="quick-emo-btn" type="button" data-emotion="wave" data-i18n="menu.idle_action_wave">挥爪</button>
+              <button class="quick-emo-btn" type="button" data-emotion="cheer" data-i18n="menu.idle_action_cheer">举爪欢呼</button>
+              <button class="quick-emo-btn" type="button" data-emotion="sleep" data-i18n="menu.idle_action_sleep">睡觉</button>
+              <button class="quick-emo-btn" type="button" id="btn-idle-knit" data-emotion="knit" data-i18n="menu.idle_action_knit" hidden>织帽子</button>
+            </div>
+          </section>
+
           <!-- Installed Skills Tiles (auto-hidden when 0 skills installed; matches Fishing/Treat tile UI) -->
           <section class="inline-skills-section hidden" id="inline-skills-section">
             <div class="inline-skills-head">
@@ -1387,7 +1409,7 @@
                         data-i18n="menu.eye_gaze_screen"
                         data-i18n-title="menu.eye_gaze_screen_title"
                         type="button"
-                        title="以屏幕中心为基准跟随鼠标，放角落不翻白眼；鼠标靠近小猫时自动对视"
+                        title="跟随鼠标相对小猫的实际方向，鼠标离得越远，视线偏移越轻柔"
                       >自然居中</button>
                       <button
                         class="seg-btn"
@@ -1395,7 +1417,7 @@
                         data-i18n="menu.eye_gaze_window"
                         data-i18n-title="menu.eye_gaze_window_title"
                         type="button"
-                        title="以小猫自身为起点直视鼠标实际方位（原版精准追踪，适合放屏幕居中）"
+                        title="从小猫的位置直视鼠标，远处的视线偏移也更明显"
                       >直视鼠标</button>
                     </div>
                   </div>
