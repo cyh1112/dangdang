@@ -3606,6 +3606,12 @@ html.quick-actions-radial .quick-actions > button {
   opacity: 0.56;
 }
 
+#quick-actions > button[hidden],
+#interact-mode-grid > [hidden],
+#inline-skills-section[hidden] {
+  display: none;
+}
+
 .interact-mode-tile-wide {
   grid-column: 1 / -1;
 }

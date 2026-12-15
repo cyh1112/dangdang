@@ -4,6 +4,16 @@
     "name": "Português",
     "code": "pt-BR"
   },
+  "wand": {
+    "title": "Varinha para gatos",
+    "hint": "Mova a varinha para Dangdang correr atrás dela",
+    "exit": "Sair",
+    "caught": "Capturas: {count}",
+    "mode": "Perseguição 3D na área de trabalho",
+    "needs_3d": "Mude para 3D para jogar",
+    "busy": "Saia do jogo atual primeiro",
+    "error": "Não foi possível iniciar. Clique para tentar de novo."
+  },
   "menu": {
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Fechar menu (Esc)",

@@ -8,6 +8,8 @@ import {
 } from './catSkins';
 
 const MAX_CUSTOM_SPOTS = 16;
+export const CAT_TORSO_EXTENSION_RANGE = [0.08, 1.34] as const;
+export const CAT_TORSO_NARROWING_RANGE = [0.67, 1.34] as const;
 
 export type RenderStyle3D = '3d' | '2d';
 
@@ -541,6 +543,7 @@ export class FurShaderSystem {
       uSpotMeta: { value: Array.from({ length: MAX_CUSTOM_SPOTS }, () => new THREE.Vector4()) },
       // GPU body+head deformation uniforms (eliminates 4,745-vert CPU deformation + computeVertexNormals + PCIe upload every frame!)
       uBend: { value: new THREE.Vector4(0, 0, 0, 0) }, // (x, z, squash, bellySwell)
+      uTorsoProfile: { value: new THREE.Vector2(0, 0) }, // axial extension, radial narrowing
       uHeadRot: { value: new THREE.Vector3(-0.04, 0, 0) }, // (pitch, yaw, roll) Euler YXZ
       // Optional procedural plush velvet-fur enhancement (0 = completely bypassed, zero cost for default skins)
       uPlushAmt: { value: 0 },
@@ -570,9 +573,12 @@ export class FurShaderSystem {
     pitch: number,
     yaw: number,
     roll: number,
+    torsoExtension: number,
+    torsoNarrowing: number,
   ): void {
     (this.uniforms.uBend.value as THREE.Vector4).set(bx, bz, squash, bellySwell);
     (this.uniforms.uHeadRot.value as THREE.Vector3).set(pitch, yaw, roll);
+    (this.uniforms.uTorsoProfile.value as THREE.Vector2).set(torsoExtension, torsoNarrowing);
   }
 
   public createMaterial(part: FurPart, side = 0): THREE.ShaderMaterial {
@@ -592,6 +598,7 @@ export class FurShaderSystem {
       #ifdef CAT_BODY
         uniform vec4 uBend;
         uniform vec3 uHeadRot;
+        uniform vec2 uTorsoProfile;
       #endif
       varying vec3 vRest;
       varying vec3 vNormal;
@@ -638,7 +645,9 @@ export class FurShaderSystem {
           float headSinkY = HEAD_CY * (1.0 - uBend.z * S_HEAD);
           float swell = 1.0 + uBend.w * (1.0 - smoothstep(0.65, 1.30, y0)) * smoothstep(0.0, 0.25, y0);
 
-          vec3 pDef = vec3(x0 * swell, y0, z0 * swell);
+          float radial = 1.0 - uTorsoProfile.y * (1.0 - smoothstep(${CAT_TORSO_NARROWING_RANGE.join(', ')}, y0));
+          vec3 pDef = vec3(x0 * swell * radial, y0, z0 * swell * radial);
+          localNrm.xz /= radial;
 
           if (headW > 0.001) {
             float ax = uHeadRot.x * headW;
@@ -669,7 +678,8 @@ export class FurShaderSystem {
 
           float torsoY = pDef.y * (1.0 - uBend.z * sw);
           float headRigidY = pDef.y - HEAD_CY + headSinkY;
-          localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW), pDef.z + uBend.y * w);
+          float torsoOffset = uTorsoProfile.x * smoothstep(${CAT_TORSO_EXTENSION_RANGE.join(', ')}, y0);
+          localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW) + torsoOffset, pDef.z + uBend.y * w);
         #endif
 
         vNormal = normalize(normalMatrix * localNrm);
@@ -1242,6 +1252,7 @@ export class FurShaderSystem {
       #ifdef CAT_BODY
         uniform vec4 uBend;
         uniform vec3 uHeadRot;
+        uniform vec2 uTorsoProfile;
       #endif
       uniform float uPlushAmt;
       uniform float uPlushShellThickness;
@@ -1297,7 +1308,9 @@ export class FurShaderSystem {
           float headSinkY = HEAD_CY * (1.0 - uBend.z * S_HEAD);
           float swell = 1.0 + uBend.w * (1.0 - smoothstep(0.65, 1.30, y0)) * smoothstep(0.0, 0.25, y0);
 
-          vec3 pDef = vec3(x0 * swell, y0, z0 * swell);
+          float radial = 1.0 - uTorsoProfile.y * (1.0 - smoothstep(${CAT_TORSO_NARROWING_RANGE.join(', ')}, y0));
+          vec3 pDef = vec3(x0 * swell * radial, y0, z0 * swell * radial);
+          localNrm.xz /= radial;
 
           if (headW > 0.001) {
             float ax = uHeadRot.x * headW;
@@ -1319,7 +1332,8 @@ export class FurShaderSystem {
 
           float torsoY = pDef.y * (1.0 - uBend.z * sw);
           float headRigidY = pDef.y - HEAD_CY + headSinkY;
-          localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW), pDef.z + uBend.y * w);
+          float torsoOffset = uTorsoProfile.x * smoothstep(${CAT_TORSO_EXTENSION_RANGE.join(', ')}, y0);
+          localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW) + torsoOffset, pDef.z + uBend.y * w);
         #endif
 
         vNormal = normalize(normalMatrix * localNrm);

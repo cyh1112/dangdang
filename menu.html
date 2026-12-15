@@ -20,6 +20,10 @@
           <span class="quick-action-icon" aria-hidden="true">🎹</span>
           <span data-i18n="menu.quick_piano">猫猫钢琴厅</span>
         </button>
+        <button type="button" id="quick-action-wand" data-action="open-wand-game" hidden>
+          <span class="quick-action-icon" aria-hidden="true">🪶</span>
+          <span data-i18n="wand.title">逗猫棒</span>
+        </button>
         <button type="button" class="quick-action-settings" data-action="open-settings">
           <span class="quick-action-icon" aria-hidden="true">⚙️</span>
           <span data-i18n="menu.quick_settings">设置</span>
@@ -557,9 +561,8 @@
           </div>
         </div>
 
-        <!-- Tab 2: Interact (2-Col Playable Modes Grid + Fishing/Treat Drawers + Input, Sound & Companion) -->
+        <!-- Tab 2: Games and manual idle actions -->
         <div class="tab-panel hidden" data-tab-panel="interact">
-          <!-- Hero 2-Column Interactive Modes Grid (scales cleanly when Piano lands!) -->
           <div class="interact-mode-grid" id="interact-mode-grid" role="group" aria-label="Interactive modes">
             <div class="interact-mode-tile" id="tile-mode-fishing">
               <button
@@ -830,7 +833,7 @@
               </div>
             </section>
 
-            <!-- Hero Row 2: Built-in Default Concert Grand Piano + Warm Companion side-by-side -->
+            <!-- Second row: piano and cat wand -->
             <div class="interact-mode-tile" id="tile-mode-piano">
               <button
                 class="interact-tile-main"
@@ -860,7 +863,7 @@
               </button>
             </div>
 
-            <div class="interact-mode-tile" id="tile-mode-companion">
+            <div class="interact-mode-tile" id="tile-mode-companion" hidden>
               <button
                 class="interact-tile-main"
                 id="btn-tile-companion"
@@ -893,7 +896,16 @@
               </button>
             </div>
 
-            <!-- Drawer 3: Built-in Default Concert Grand Piano Options (Permanent default skill, cannot be uninstalled) -->
+            <div class="interact-mode-tile" id="tile-mode-wand" hidden>
+              <button class="interact-tile-main" id="btn-tile-wand" data-action="open-wand-game" type="button">
+                <span class="interact-tile-icon" aria-hidden="true">🪶</span>
+                <span class="interact-tile-text">
+                  <span class="interact-tile-title" data-i18n="wand.title">逗猫棒</span>
+                  <span class="interact-tile-sub" id="tile-wand-sub" role="status">3D 桌面追逐</span>
+                </span>
+              </button>
+            </div>
+
             <section class="menu-card collapsible-section interact-inline-drawer is-collapsed" id="piano-card" data-collapse-card="piano">
               <button
                 class="card-head section-collapse-head"
@@ -946,7 +958,7 @@
             </section>
 
             <!-- Drawer 4: Companion v1 Options (Night Lamp + Emoji-Only + Worry Ball) -->
-            <section class="menu-card collapsible-card companion-card interact-inline-drawer is-collapsed" id="companion-card" data-collapse-card="companionMode">
+            <section class="menu-card collapsible-card companion-card interact-inline-drawer is-collapsed" id="companion-card" data-collapse-card="companionMode" hidden>
               <button
                 class="toggle-row card-toggle-head"
                 data-action="toggle-companion-enabled"
@@ -1036,8 +1048,8 @@
             </div>
           </section>
 
-          <!-- Installed Skills Tiles (auto-hidden when 0 skills installed; matches Fishing/Treat tile UI) -->
-          <section class="inline-skills-section hidden" id="inline-skills-section">
+          <!-- Installed skills stay out of the four-game menu. -->
+          <section class="inline-skills-section hidden" id="inline-skills-section" hidden>
             <div class="inline-skills-head">
               <span class="card-title-group">
                 <span class="inline-skills-label" data-i18n="menu.section_skills">✨ 互动技能</span>

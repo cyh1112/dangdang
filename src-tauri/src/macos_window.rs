@@ -84,7 +84,7 @@ fn with_native_window<T>(
     Some(action(mtm, native))
 }
 
-fn run_on_main_sync<T: Send + 'static>(
+pub(crate) fn run_on_main_sync<T: Send + 'static>(
     app: &AppHandle,
     f: impl FnOnce(MainThreadMarker) -> T + Send + 'static,
 ) -> Option<T> {
@@ -1208,14 +1208,21 @@ pub fn cached_frontmost_app() -> MacFrontmostApp {
 }
 
 fn read_main_window_geom_on_main(win: &WebviewWindow) -> Option<(bool, f64, i32, i32, u32, u32)> {
-    let visible = win.is_visible().unwrap_or(false);
-    if !visible {
-        return Some((false, 1.0, 0, 0, 1, 1));
+    let visible = win.is_visible().ok()?;
+    let (sf, x, y, w, h) = if visible {
+        let sf = win.scale_factor().unwrap_or(1.0);
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        (sf, pos.x, pos.y, size.width, size.height)
+    } else {
+        (1.0, 0, 0, 1, 1)
+    };
+    // Commit on the same main-thread turn as the read. A late background
+    // write could otherwise undo the invalidation when the pet reappears.
+    if let Ok(mut cache) = crate::macos_window_geom_cache().lock() {
+        cache.store_full(visible, sf, x, y, w, h, std::time::Instant::now());
     }
-    let sf = win.scale_factor().unwrap_or(1.0);
-    let pos = win.outer_position().ok()?;
-    let size = win.outer_size().ok()?;
-    Some((true, sf, pos.x, pos.y, size.width, size.height))
+    Some((visible, sf, x, y, w, h))
 }
 
 /// Queries `(visible, scale_factor, outer_x, outer_y, outer_w, outer_h)` in a single main-thread
@@ -2220,6 +2227,24 @@ pub fn drag_snapshot(app: &AppHandle) -> Option<DragSnapshot> {
     rx.recv_timeout(std::time::Duration::from_millis(250))
         .ok()
         .flatten()
+}
+
+pub(crate) fn show_wand_window(
+    window: &WebviewWindow,
+    mtm: MainThreadMarker,
+    (x, y, width, height): (f64, f64, f64, f64),
+) -> bool {
+    with_native_window(window, |_, native| {
+        native.setFrame_display(
+            NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)),
+            true,
+        );
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        native.makeKeyAndOrderFront(None);
+        native.isVisible() && native.isKeyWindow()
+    })
+    .unwrap_or(false)
 }
 
 pub fn set_window_origin(app: &AppHandle, x: f64, y: f64) {

@@ -22,6 +22,8 @@ import { HandoverStage, type HandoverStageHost } from './handoverStage';
 import { TREAT_FLAVORS, type TreatFlavor, type TreatPhase, type TreatStatusSnapshot } from './treatTypes';
 import { computeAnchoredScreenGaze, type ScreenGazeAnchorPoint } from './obsEyeAnchor';
 import {
+  CAT_TORSO_EXTENSION_RANGE,
+  CAT_TORSO_NARROWING_RANGE,
   FurShaderSystem,
   resolveFurPalette3D,
   type FurPalette3D,
@@ -54,6 +56,8 @@ import {
   type KnittingSnapshot,
 } from './knittingState';
 import { KnittingProps3D, WearableSantaHat3D } from './knitting3d';
+import type { WandPose } from './wandChase';
+import { WandAnimation3D } from './wandAnimation3d';
 
 export type CollarColorId = 'none' | 'red' | 'blue' | 'pink' | 'green';
 
@@ -1691,6 +1695,8 @@ export class KuroCatEngine3D {
   private tailKeyMode: TailKeyMode = 'smart';
   private tailKeyIdSet = new Set<string>(DEFAULT_TAIL_KEY_IDS);
   private bend = { x: 0, z: 0, squash: 0, bellySwell: 0 };
+  private torsoExtension = 0;
+  private torsoNarrowing = 0;
   private headRot = { pitch: -0.04, yaw: 0, roll: 0 };
 
   private paws: { L: PawTrack3D; R: PawTrack3D };
@@ -1736,6 +1742,10 @@ export class KuroCatEngine3D {
   private leftMouseDown = false;
   private rightMouseDown = false;
   private cursorNdc = new THREE.Vector2(0, 0);
+  private wandPose: WandPose | null = null;
+  private advanceWand?: (dt: number) => void;
+  private wandAnimation: WandAnimation3D | null = null;
+  private readonly wandHindLegs: TaperTube3D[] = [];
   private cursorActiveAt = -100;
   private pointerSamples: Array<{ t: number; dist: number }> = [];
   private lastSampleX: number | null = null;
@@ -3767,16 +3777,21 @@ export class KuroCatEngine3D {
     return smoothstep(0.18, BODY_H, y);
   }
 
+  private torsoOffset(y: number): number {
+    return this.torsoExtension * smoothstep(...CAT_TORSO_EXTENSION_RANGE, y);
+  }
+
   private attachLocal(local: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     const w = this.spineWeight(local.y);
     const swell =
       1 +
       this.bend.bellySwell * smoothstep(1.30, 0.65, local.y) * smoothstep(0.0, 0.25, local.y);
+    const radial = 1 - this.torsoNarrowing * (1 - smoothstep(...CAT_TORSO_NARROWING_RANGE, local.y));
     return out
       .set(
-        local.x * swell + this.bend.x * w,
-        local.y * (1 - this.bend.squash * this.sinkWeight(local.y)),
-        local.z * swell + this.bend.z * w,
+        local.x * swell * radial + this.bend.x * w,
+        local.y * (1 - this.bend.squash * this.sinkWeight(local.y)) + this.torsoOffset(local.y),
+        local.z * swell * radial + this.bend.z * w,
       )
       .applyMatrix4(this.catRoot.matrixWorld);
   }
@@ -3794,6 +3809,8 @@ export class KuroCatEngine3D {
       this.headRot.pitch,
       this.headRot.yaw,
       this.headRot.roll,
+      this.torsoExtension,
+      this.torsoNarrowing,
     );
   }
 
@@ -3802,7 +3819,7 @@ export class KuroCatEngine3D {
     const sHead = this.sinkWeight(HEAD_CY);
     this.headMount.position.set(
       this.bend.x * wHead,
-      HEAD_CY * (1 - this.bend.squash * sHead),
+      HEAD_CY * (1 - this.bend.squash * sHead) + this.torsoOffset(HEAD_CY),
       this.bend.z * wHead,
     );
     this.headMount.rotation.set(this.headRot.pitch, this.headRot.yaw, this.headRot.roll, 'YXZ');
@@ -3813,7 +3830,7 @@ export class KuroCatEngine3D {
       const ndw = (this.spineWeight(ny + 0.01) - this.spineWeight(ny - 0.01)) / 0.02;
       this.neckRuffMesh.position.set(
         this.bend.x * nw,
-        ny * (1 - this.bend.squash * this.sinkWeight(ny)),
+        ny * (1 - this.bend.squash * this.sinkWeight(ny)) + this.torsoOffset(ny),
         this.bend.z * nw,
       );
       const ntx = clamp(Math.atan(this.bend.z * ndw) * 0.42, -0.14, 0.14);
@@ -3835,7 +3852,7 @@ export class KuroCatEngine3D {
       this.collarGroup.scale.set(s, 1, s);
       this.collarGroup.position.set(
         this.bend.x * w,
-        y * (1 - this.bend.squash * this.sinkWeight(y)),
+        y * (1 - this.bend.squash * this.sinkWeight(y)) + this.torsoOffset(y),
         this.bend.z * w,
       );
       this.collarGroup.rotation.set(tx, 0, tz);
@@ -3845,7 +3862,7 @@ export class KuroCatEngine3D {
       this.redRibbonGroup.scale.set(s, 1, s);
       this.redRibbonGroup.position.set(
         this.bend.x * w,
-        (y - 0.03) * (1 - this.bend.squash * this.sinkWeight(y)),
+        (y - 0.03) * (1 - this.bend.squash * this.sinkWeight(y)) + this.torsoOffset(y),
         this.bend.z * w,
       );
       this.redRibbonGroup.rotation.set(tx, 0, tz);
@@ -4286,6 +4303,7 @@ export class KuroCatEngine3D {
     this.cancelInactiveNaiwaDispose();
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.onAfterRender = null;
+    this.advanceWand = undefined;
     this.stop();
     if (this.knittingProps3d) {
       this.scene.remove(this.knittingProps3d.root);
@@ -4389,6 +4407,9 @@ export class KuroCatEngine3D {
     const workStart = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
+    // Advance the chase before posing the limbs. The post-update hook then
+    // tests the very same paws and actor position that will be drawn.
+    this.advanceWand?.(dt);
     this.update(dt);
     this.externalRenderHook?.(dt);
     if (this.externalRenderHook && !this.privacyMode && !this.treatActive) {
@@ -4408,6 +4429,7 @@ export class KuroCatEngine3D {
     const busy =
       this.elapsed - this.lastInput < 3.0 ||
       this.elapsed - this.cursorActiveAt < 2.8 ||
+      (this.wandAnimation?.blend ?? 0) > 0 ||
       this.isCross ||
       this.petting ||
       this.idleAct !== null ||
@@ -5611,6 +5633,7 @@ export class KuroCatEngine3D {
       bendX: this.bend.x,
       bendZ: this.bend.z,
       squash: this.bend.squash,
+      torsoOffset: this.torsoOffset(y),
       bellySwell: this.bend.bellySwell,
       sleepAmt: this.sleepAmt,
       scruffAmt: this.scruffAmt,
@@ -7060,6 +7083,29 @@ export class KuroCatEngine3D {
 
   // ---- External 3D Fishing Mode Hook & Permanent 1% Golden Crown ----
 
+  public projectWandFrontPaws(center: { x: number; y: number }, width: number, height: number) {
+    this.camera.updateMatrixWorld(false);
+    return this.arms.map(({ paw }) => {
+      const p = paw.getWorldPosition(this.tmpV1).project(this.camera);
+      return { x: center.x + p.x * width * 0.5, y: center.y - p.y * height * 0.5 };
+    });
+  }
+
+  public setWandPose(pose: WandPose, advance?: (dt: number) => void): void {
+    this.advanceWand = advance;
+    this.wandPose = pose;
+    if (this.wandAnimation) return;
+    this.wandAnimation = new WandAnimation3D(pose);
+    this.scene.attach(this.catShadow);
+    for (const paw of this.hindPaws) {
+      this.scene.attach(paw.mesh);
+      const leg = new TaperTube3D(14, 12, this.pawMat);
+      leg.mesh.visible = false;
+      this.scene.add(leg.mesh);
+      this.wandHindLegs.push(leg);
+    }
+  }
+
   public setExternalRenderHook(hook: ((dt: number) => void) | null): void {
     this.externalRenderHook = hook;
     if (hook) {
@@ -8422,6 +8468,7 @@ export class KuroCatEngine3D {
     const idleSec = t - this.lastInput;
     const blockingSleep =
       this.agentThinking ||
+      this.wandPose !== null ||
       scruffWanted ||
       dizzyActive ||
       peekWanted ||
@@ -8579,6 +8626,7 @@ export class KuroCatEngine3D {
     if (this.idleAct && t > this.idleAct.t0 + this.idleAct.dur) this.idleAct = null;
     if (
       !isNaiwa &&
+      !this.wandPose &&
       !this.agentThinking &&
       !this.idleAct &&
       !this.asleep &&
@@ -8640,8 +8688,11 @@ export class KuroCatEngine3D {
         this.nextIdleAct = t + durMap[kind] + 3.2 + Math.random() * 4.2;
       }
     }
-    const act = this.idleAct;
-    const actU = act ? clamp((t - act.t0) / act.dur, 0, 1) : 0;
+    // The chase owns the grooming clock so the paws finish before pursuit resumes.
+    const groom = this.wandPose?.groom;
+    const act = groom ?? this.idleAct;
+    const actU = act ? ('elapsed' in act ? act.elapsed / act.duration : clamp((t - act.t0) / act.dur, 0, 1)) : 0;
+    if (groom && groom.elapsed === 0) this.groomSparkleFired = false;
     const actEnv = act ? smoothstep(0, 0.25, actU) * (1 - smoothstep(0.7, 1, actU)) : 0;
 
     // Vignette continuous envelopes
@@ -8990,6 +9041,12 @@ export class KuroCatEngine3D {
     const scruffRotZ = clamp(scruff * this.scruffSwing * 0.21, -0.38, 0.38);
     const mouseTiltZ = 0.022 * mouseLean;
     const mouseScootX = -0.11 * mouseLean;
+    const wand = this.wandPose;
+    const wandAnimation = this.wandAnimation;
+    if (wand && wandAnimation) wandAnimation.update(wand, dt);
+    const onFour = wandAnimation?.blend ?? 0;
+    this.torsoExtension = mix(0.23, 0.29, wand?.stalk ?? 0) * onFour;
+    this.torsoNarrowing = mix(0.24, 0.31, wand?.stalk ?? 0) * onFour;
     const baseRotZ = clamp(scruffRotZ + mouseTiltZ, -0.38, 0.38);
     const baseRootX = this.homePos.x + Math.sin(scruffRotZ) * 1.32 + mouseScootX;
     const baseRootY = this.homePos.y + scruff * 0.08 + (1 - Math.cos(scruffRotZ)) * 0.55;
@@ -9022,10 +9079,20 @@ export class KuroCatEngine3D {
       this.catRoot.position.set(baseRootX, baseRootY, baseRootZ);
       this.catRoot.rotation.z = baseRotZ;
     }
+    if (wandAnimation) {
+      wandAnimation.origin.set(baseRootX, 0, baseRootZ);
+      this.catRoot.position.addScaledVector(wandAnimation.forward, -0.69 * onFour - this.torsoExtension * 0.42);
+      this.catRoot.position.y += wandAnimation.height * onFour;
+      this.catRoot.rotation.set(wandAnimation.pitch * onFour, wandAnimation.heading, 0, 'YXZ');
+      this.catRoot.scale.y = 0.90 * mix(1, wandAnimation.length, onFour);
+      this.catRoot.updateMatrixWorld(true);
+      this.catShadow.position.copy(wandAnimation.origin);
+      this.catShadow.position.y = 0.003;
+    }
     const scruffSwingClamped = clamp(this.scruffSwing, -1.6, 1.6);
     const mouseTiltSin = Math.sin(mouseTiltZ) * (1 - scruff);
     this.catShadow.rotation.set(-Math.PI / 2, 0, -mouseTiltZ * (1 - scruff));
-    for (const hp of this.hindPaws) {
+    for (const [index, hp] of this.hindPaws.entries()) {
       hp.mesh.visible = peek < 0.30;
       hp.mesh.position.set(
         hp.baseX * (1 - scruff * 0.28) + scruff * scruffSwingClamped * 0.04,
@@ -9034,6 +9101,23 @@ export class KuroCatEngine3D {
       );
       hp.mesh.rotation.x = scruff * 0.45;
       hp.mesh.rotation.z = scruff * scruffSwingClamped * 0.14 - mouseTiltZ * (1 - scruff);
+      if (wandAnimation) {
+        const side = Math.sign(hp.baseX);
+        const leg = this.wandHindLegs[index];
+        const foot = hp.mesh.position.applyMatrix4(this.catRoot.matrixWorld);
+        foot.lerp(wandAnimation.paw(false, side, this.tmpV1), onFour);
+        hp.mesh.rotation.y = wandAnimation.heading + side * 0.16 * (1 - onFour);
+        leg.mesh.visible = onFour > 0.02;
+        if (leg.mesh.visible) {
+          const hip = this.attachLocal(this.tmpPawLocal.set(side * 0.32, 0.28, -0.14), this.tmpV2);
+          const knee = wandAnimation.joint(hip, foot, false, this.tmpV3);
+          leg.update((u, out) => {
+            const rest = 1 - u;
+            return out.copy(hip).multiplyScalar(rest * rest)
+              .addScaledVector(knee, 2 * rest * u).addScaledVector(foot, u * u);
+          }, (u) => mix(0.175, 0.077, smoothstep(0.16, 0.92, u)) * mix(0.65, 1, onFour));
+        }
+      }
     }
 
     // Use the pet as the gaze origin. Natural mode softens distant glances.
@@ -9123,6 +9207,12 @@ export class KuroCatEngine3D {
       targetRoll = clamp(this.gpStickX * 0.11, -0.14, 0.14);
       targetGazeX = clamp(this.gpStickX * 0.62, -0.72, 0.72);
       targetGazeY = clamp(-0.34 + this.gpStickY * 0.22, -0.68, 0.25);
+    } else if (wand) {
+      const gazeOffset = wand.focus ? Math.sin(wand.aimHeading - (wandAnimation?.heading ?? 0)) : 0;
+      targetYaw = gazeOffset * 0.49;
+      targetPitch = -0.04 - wand.lookY * 0.08 + wand.crouch * 0.055;
+      targetGazeX = gazeOffset * 0.90;
+      targetGazeY = wand.lookY * 0.72;
     } else if (lookCursor && (curiousNow || t - this.lastKey > 0.65)) {
       targetYaw = gx * (0.20 + curious * 0.14);
       targetPitch = -0.04 - gy * 0.14;
@@ -9228,7 +9318,7 @@ export class KuroCatEngine3D {
         ? Math.sin((1 - dizzyRem / 0.42) * Math.PI * 6) * 0.24 * (dizzyRem / 0.42)
         : 0;
 
-    this.headRot.pitch = this.sPitch.step(targetPitch, dt);
+    this.headRot.pitch = this.sPitch.step(targetPitch, dt) - (wandAnimation?.pitch ?? 0) * onFour * 0.92;
     this.headRot.yaw = this.sYaw.step(targetYaw, dt);
     this.headRot.roll = this.sRoll.step(targetRoll, dt) + wakeShake + this.boopShake + dizzyRecoveryShake;
 
@@ -9605,6 +9695,9 @@ export class KuroCatEngine3D {
     const loose = this.tmpTailLoose;
     const tmpTail = this.tmpTailScratch;
     this.catRoot.updateMatrixWorld(false);
+    const wandTailBase = onFour > 0
+      ? this.attachLocal(this.tmpPawLocal.set(0, 0.18, -0.20), this.tmpV2)
+      : null;
     const activeTailRestPts = this.tailStyle === 'plume' ? this.tailPlumeRestPts : this.tailRestPts;
     for (let i = 0; i < activeTailRestPts.length; i++) {
       const w = i / (activeTailRestPts.length - 1);
@@ -9634,6 +9727,10 @@ export class KuroCatEngine3D {
       this.attachLocal(pt, attached);
       loose.copy(pt).add(this.catRoot.position);
       pt.lerpVectors(attached, loose, smoothstep(0.1, 0.7, w));
+      if (wandAnimation && wandTailBase) {
+        wandAnimation.tailPoint(wandTailBase, i, activeTailRestPts.length - 1, tmpTail);
+        pt.lerp(tmpTail, onFour);
+      }
     }
 
     // 9) Compute Plan A Gamepad 3-limb targets (Left Paw + Right Paw + Signature Cat Tail 3rd hand!)
@@ -9829,7 +9926,8 @@ export class KuroCatEngine3D {
         !activeForCheer &&
         !activeForKnit &&
         !activeForThink &&
-        !activeForLampPull
+        !activeForLampPull &&
+        onFour < 0.1
           ? 1
           : 0;
       paw.tuckWeight += (wantTuck - paw.tuckWeight) * approach(wantTuck ? 6.5 : 20, dt);
@@ -9837,6 +9935,15 @@ export class KuroCatEngine3D {
       const tuckChubby = this.currentContour.bodyChubbiness;
       this.tmpPawLocal.set(paw.side * 0.24 * tuckChubby, 0.16 - this.sleepAmt * 0.06, 0.56 * tuckChubby);
       const tuckHome = this.attachLocal(this.tmpPawLocal, this.tmpV3);
+
+      if (wandAnimation && !activeForPrivacy && onFour > 0) {
+        // Planted feet follow the ground trajectory directly. A spring would lag the stride and slide.
+        paw.pos.copy(tuckHome).lerp(wandAnimation.paw(true, paw.side, this.tmpV1), onFour);
+        paw.spring.x.copy(paw.pos);
+        paw.spring.v.set(0, 0, 0);
+        paw.last.copy(paw.pos);
+        return;
+      }
 
       if (activeForPrivacy) {
         // Lift both plush paws smoothly up over left & right eyes ("捂住眼睛不偷看"!)
@@ -10126,6 +10233,10 @@ export class KuroCatEngine3D {
         mix(mix(0.82, 0.80, mb), 0.86, tuck),
         mix(mix(0.32, 0.28, mb), 0.38, tuck) * armChubby,
       );
+      if (onFour > 0) {
+        arm.shoulderLocal.y = mix(arm.shoulderLocal.y, 1.00, onFour);
+        arm.shoulderLocal.z = mix(arm.shoulderLocal.z, 0.15, onFour);
+      }
       this.attachLocal(arm.shoulderLocal, arm.shoulder);
       arm.hand.copy(pawTrack.pos);
 
@@ -10178,6 +10289,12 @@ export class KuroCatEngine3D {
         mix(activeC2Z, 0.082 * armChubby, tuck) * peekCalm,
       );
       arm.c2.copy(arm.shoulder).lerp(arm.hand, 0.72).add(this.tmpArmOff);
+
+      if (wandAnimation && onFour > 0) {
+        const elbow = wandAnimation.joint(arm.shoulder, arm.hand, true, this.tmpV1);
+        arm.c1.lerp(this.tmpV2.copy(arm.shoulder).lerp(elbow, 2 / 3), onFour);
+        arm.c2.lerp(this.tmpV2.copy(arm.hand).lerp(elbow, 2 / 3), onFour);
+      }
 
       if (peek > 0.004) {
         // Route the wrist horizontally straight from behind the monitor bezel into the paw so the bezel
@@ -10266,7 +10383,7 @@ export class KuroCatEngine3D {
         );
         arm.paw.quaternion.copy(this.tmpPawQuatBase).slerp(this.tmpPawQuatPriv, privacyCover);
       } else {
-        arm.paw.rotation.set(baseRx, baseRy, baseRz);
+        arm.paw.rotation.set(baseRx, wandAnimation ? mix(baseRy, wandAnimation.heading, onFour) : baseRy, baseRz);
       }
     }
 

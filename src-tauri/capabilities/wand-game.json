@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "wand-game",
+  "description": "Close the cat wand game and receive app lifecycle events",
+  "windows": ["wand-game"],
+  "permissions": ["core:event:default", "core:window:allow-close"]
+}

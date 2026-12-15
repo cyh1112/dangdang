@@ -31,6 +31,7 @@ mod progress;
 mod skills;
 mod skills_image;
 mod tray;
+mod wand_game;
 #[cfg(target_os = "macos")]
 mod trackpad;
 mod wardrobe;
@@ -738,8 +739,12 @@ impl MacWindowGeomCache {
     }
 
     fn update_visible(&mut self, visible: bool) {
-        if let Some(ref mut s) = self.snap {
-            s.visible = visible;
+        // Hidden AppKit queries can return a 1x1 placeholder at (0, 0).
+        // Never promote that placeholder to a visible hit-test rectangle.
+        if visible {
+            self.invalidate();
+        } else if let Some(ref mut s) = self.snap {
+            s.visible = false;
         }
     }
 
@@ -1985,7 +1990,7 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         patch.language = config::normalize_language(&patch.language);
         patch.pause_hotkey = config::normalize_pause_hotkey(&patch.pause_hotkey);
         patch.treat_flavor = config::normalize_treat_flavor(&patch.treat_flavor);
-        patch.companion_mode = config::normalize_companion_mode(&patch.companion_mode);
+        patch.companion_mode = config::default_companion_mode();
         patch.companion_bubble_style =
             config::normalize_companion_bubble_style(&patch.companion_bubble_style);
 
@@ -2198,7 +2203,9 @@ async fn set_autostart_mode(
 }
 
 pub(crate) const SIDE_MENU_LOGICAL_W: f64 = 298.0;
-const QUICK_ACTIONS_LOGICAL_W: f64 = 320.0;
+// The wand game is available only on macOS. Settings always occupies the last slot.
+const QUICK_ACTION_COUNT: usize = if cfg!(target_os = "macos") { 5 } else { 4 };
+const QUICK_ACTIONS_LOGICAL_W: f64 = QUICK_ACTION_COUNT as f64 * 76.0 + 16.0;
 const QUICK_ACTIONS_LOGICAL_H: f64 = 76.0;
 
 /// Computes a non-overlapping physical position `(mx, my)` for the floating menu popover
@@ -2392,7 +2399,7 @@ type MenuGeometry = (i32, i32, f64, f64, u32, u32);
 #[derive(serde::Serialize)]
 struct QuickActionsRing {
     diameter: f64,
-    centers: [(f64, f64); 4],
+    centers: [(f64, f64); QUICK_ACTION_COUNT],
 }
 
 fn compute_quick_actions_ring(
@@ -2407,14 +2414,13 @@ fn compute_quick_actions_ring(
     let padding = (8.0 * scale).round() as i32;
     let margin = radius + padding;
 
-    // Spread four buttons evenly over the upper semicircle, with the outer pair
-    // slightly raised so they frame the ears and the inner pair sits above them.
+    // Use equal angular steps with enough chord length between neighboring buttons.
     let outer_angle = 18.0_f64.to_radians();
-    let inner_angle = 66.0_f64.to_radians();
-    let half_step = (inner_angle - outer_angle) / 2.0;
-    let min_arc = f64::from(2 * radius + padding) / (2.0 * half_step.sin());
+    let step = (std::f64::consts::PI - 2.0 * outer_angle) / (QUICK_ACTION_COUNT - 1) as f64;
+    let peak_angle = outer_angle + ((QUICK_ACTION_COUNT - 1) / 2) as f64 * step;
+    let min_arc = f64::from(2 * radius + padding) / (2.0 * (step / 2.0).sin());
     let max_arc_x = f64::from(ww - 2 * margin) / (2.0 * outer_angle.cos());
-    let max_arc_y = f64::from(wh - 2 * margin) / (inner_angle.sin() - outer_angle.sin());
+    let max_arc_y = f64::from(wh - 2 * margin) / (peak_angle.sin() - outer_angle.sin());
     let max_arc = max_arc_x.min(max_arc_y);
     if max_arc < min_arc {
         return None;
@@ -2425,23 +2431,21 @@ fn compute_quick_actions_ring(
 
     let outer_x = (arc * outer_angle.cos()).round() as i32;
     let outer_y = (arc * outer_angle.sin()).round() as i32;
-    let inner_x = (arc * inner_angle.cos()).round() as i32;
-    let inner_y = (arc * inner_angle.sin()).round() as i32;
+    let peak_y = (arc * peak_angle.sin()).round() as i32;
     let w = 2 * (outer_x + margin);
-    let h = inner_y - outer_y + 2 * margin;
+    let h = peak_y - outer_y + 2 * margin;
     if w > ww || h > wh {
         return None;
     }
     // Clamp the window as a whole so the spacing and curvature survive at monitor edges.
     let x = (cx - outer_x - margin).clamp(wx, wx + ww - w);
-    let y = (cy - inner_y - margin).clamp(wy, wy + wh - h);
-    let centers = [
-        (margin, margin + inner_y - outer_y),
-        (margin + outer_x - inner_x, margin),
-        (margin + outer_x + inner_x, margin),
-        (margin + 2 * outer_x, margin + inner_y - outer_y),
-    ]
-    .map(|(bx, by)| (f64::from(bx) / scale, f64::from(by) / scale));
+    let y = (cy - peak_y - margin).clamp(wy, wy + wh - h);
+    let centers = std::array::from_fn(|i| {
+        let angle = outer_angle + i as f64 * step;
+        let bx = margin + outer_x - (arc * angle.cos()).round() as i32;
+        let by = margin + peak_y - (arc * angle.sin()).round() as i32;
+        (f64::from(bx) / scale, f64::from(by) / scale)
+    });
     let layout = QuickActionsRing { diameter: f64::from(radius * 2) / scale, centers };
     Some(((x, y, f64::from(w) / scale, f64::from(h) / scale, w as u32, h as u32), layout))
 }
@@ -9276,6 +9280,7 @@ fn start_hit_test_loop(
                 #[cfg(target_os = "macos")]
                 if let Some(snap) = cached_mac_geom {
                     if !snap.visible {
+                        last_ignore = None;
                         mac_press_start = None;
                         mac_lbtn_was_down = true;
                         sleep_ms = 120;
@@ -9292,10 +9297,8 @@ fn start_hit_test_loop(
                         sleep_ms = 120;
                         continue;
                     };
-                    if let Ok(mut g) = macos_window_geom_cache().lock() {
-                        g.store_full(visible, sf, px, py, pw, ph, Instant::now());
-                    }
                     if !visible {
+                        last_ignore = None;
                         mac_press_start = None;
                         mac_lbtn_was_down = true;
                         sleep_ms = 120;
@@ -12157,6 +12160,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             obs::load_local_whale_avatar,
+            wand_game::open_wand_game,
+            wand_game::wand_game_ready,
             get_settings,
             trackpad_unavailable,
             get_resolved_locale,
@@ -12605,11 +12610,15 @@ mod side_menu_layout_tests {
         let head_x = f64::from(pet.0) + 0.48 * f64::from(pet.2);
         let head_y = f64::from(pet.1) + 0.16 * f64::from(pet.3);
         assert!(centers.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        assert!(centers[1].0 < head_x && centers[2].0 > head_x);
+        assert_eq!(centers.len(), if cfg!(target_os = "macos") { 5 } else { 4 });
         assert!(centers.iter().all(|center| center.1 < head_y));
-        assert_eq!(centers[0].1, centers[3].1);
-        assert_eq!(centers[1].1, centers[2].1);
+        for (left, right) in centers.iter().zip(centers.iter().rev()) {
+            assert_eq!(left.1, right.1);
+            assert!(((left.0 + right.0) / 2.0 - head_x).abs() <= 0.5);
+        }
         assert!(centers[1].1 < centers[0].1);
+        #[cfg(target_os = "macos")]
+        assert!(centers[2].1 < centers[1].1);
     }
 
     #[test]
@@ -13843,6 +13852,22 @@ mod side_menu_layout_tests {
         cache.store_full(true, 2.0, 10, 20, 400, 400, t0);
         cache.invalidate();
         assert!(cache.get_fresh(t0, ttl).is_none());
+    }
+
+    #[test]
+    fn macos_show_discards_hidden_hit_test_placeholder() {
+        use std::time::{Duration, Instant};
+
+        let mut cache = super::MacWindowGeomCache::default();
+        let now = Instant::now();
+        let ttl = Duration::from_secs(30);
+        cache.store_full(true, 2.0, 2540, 988, 336, 352, now);
+        cache.update_visible(false);
+        let later = now + ttl;
+        assert!(cache.get_fresh(later, ttl).is_none());
+        cache.store_full(false, 1.0, 0, 0, 1, 1, later);
+        cache.update_visible(true);
+        assert!(cache.get_fresh(later, ttl).is_none());
     }
 
     #[test]

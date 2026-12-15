@@ -537,13 +537,6 @@ pub fn default_companion_mode() -> String {
     "clingy".to_string()
 }
 
-pub fn normalize_companion_mode(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "quiet" | "off" => "quiet".to_string(),
-        _ => "clingy".to_string(),
-    }
-}
-
 pub fn default_companion_bubble_style() -> String {
     "text".to_string()
 }
@@ -891,7 +884,7 @@ fn parse_settings(content: &str) -> Option<AppSettings> {
     parsed.language = normalize_language(&parsed.language);
     parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
     parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
-    parsed.companion_mode = normalize_companion_mode(&parsed.companion_mode);
+    parsed.companion_mode = default_companion_mode();
     parsed.companion_bubble_style =
         normalize_companion_bubble_style(&parsed.companion_bubble_style);
     Some(parsed)
@@ -1443,6 +1436,21 @@ mod tests {
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert_eq!(round_tripped.keyboard_layout, "98");
         assert!(round_tripped.yield_on_fullscreen);
+    }
+
+    #[test]
+    fn hidden_companion_mode_is_enabled_even_for_old_quiet_profiles() {
+        assert_eq!(AppSettings::default().companion_mode, "clingy");
+        for mode in ["quiet", "off"] {
+            let saved = AppSettings {
+                companion_mode: mode.to_owned(),
+                companion_night_lamp: false,
+                ..AppSettings::default()
+            };
+            let settings = parse_settings(&serde_json::to_string(&saved).unwrap()).unwrap();
+            assert_eq!(settings.companion_mode, "clingy");
+            assert!(!settings.companion_night_lamp);
+        }
     }
 
     #[test]

@@ -4,6 +4,16 @@
     "name": "English",
     "code": "en-US"
   },
+  "wand": {
+    "title": "Cat wand",
+    "hint": "Move the wand for Dangdang to chase",
+    "exit": "Exit",
+    "caught": "Catches: {count}",
+    "mode": "3D desktop chase",
+    "needs_3d": "Switch to 3D to play",
+    "busy": "Exit the current game first",
+    "error": "Could not start. Click to retry."
+  },
   "menu": {
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Close menu (Esc)",

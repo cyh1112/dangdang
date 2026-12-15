@@ -163,7 +163,6 @@ type InteractSectionId =
   | 'fishing'
   | 'treat'
   | 'piano'
-  | 'companionMode'
   | SystemAccordionSectionId;
 
 const SYSTEM_ACCORDION_SECTIONS: readonly SystemAccordionSectionId[] = [
@@ -183,7 +182,6 @@ const DEFAULT_INTERACT_COLLAPSED: Record<InteractSectionId, boolean> = {
   fishing: true,
   treat: true,
   piano: true,
-  companionMode: true,
   sysInput: true,
   sysAudio: true,
   sysPrivacy: true,
@@ -367,7 +365,9 @@ const quickActionsEl = document.getElementById('quick-actions');
 const quickFishingBtn = document.querySelector<HTMLButtonElement>('#quick-action-fishing');
 const quickTreatBtn = document.querySelector<HTMLButtonElement>('#quick-action-treat');
 const quickPianoBtn = document.querySelector<HTMLButtonElement>('#quick-action-piano');
-const quickActionButtons = quickActionsEl?.querySelectorAll('button');
+const quickWandBtn = document.querySelector<HTMLButtonElement>('#quick-action-wand');
+if (quickWandBtn) quickWandBtn.hidden = !isMacPlatform();
+const quickActionButtons = quickActionsEl?.querySelectorAll<HTMLButtonElement>('button:not([hidden])');
 const menuWindow = window as Window & {
   __kuroQuickActionsRing?: { diameter: number; centers: [number, number][] } | null;
 };
@@ -579,6 +579,11 @@ const tileModePianoEl = document.getElementById('tile-mode-piano') as HTMLDivEle
 const btnTilePianoEl = document.getElementById('btn-tile-piano') as HTMLButtonElement | null;
 const tilePianoTitleEl = document.getElementById('tile-piano-title') as HTMLSpanElement | null;
 const tilePianoSubEl = document.getElementById('tile-piano-sub') as HTMLSpanElement | null;
+const wandTile = document.getElementById('tile-mode-wand');
+const wandButton = document.querySelector<HTMLButtonElement>('#btn-tile-wand');
+const wandSubtitle = document.getElementById('tile-wand-sub');
+let wandLaunching = false;
+let wandFailed = false;
 const btnPianoDockPinEl = document.getElementById('btn-piano-dock-pin') as HTMLButtonElement | null;
 const tileModeCompanionEl = document.getElementById('tile-mode-companion') as HTMLDivElement | null;
 const btnTileCompanionEl = document.getElementById('btn-tile-companion') as HTMLButtonElement | null;
@@ -1418,6 +1423,25 @@ function syncFishingUI(): void {
     btnPianoDockPinEl.classList.toggle('is-on', pinned);
     btnPianoDockPinEl.setAttribute('aria-checked', pinned ? 'true' : 'false');
   }
+  syncWandTile();
+}
+
+function syncWandTile(): void {
+  if (!wandTile || !wandButton || !wandSubtitle) return;
+  wandTile.hidden = !isMacPlatform();
+  const needs3d = settings.renderMode === '2d' || settings.catBreed !== 'black';
+  const otherGame = fishingState.active || cafeActive || pianoActive;
+  wandButton.disabled = needs3d || otherGame || wandLaunching;
+  const label = needs3d ? 'wand.needs_3d'
+    : otherGame ? 'wand.busy'
+      : wandFailed ? 'wand.error'
+        : 'wand.mode';
+  wandSubtitle.textContent = t(label);
+  wandButton.title = t(label);
+  if (quickWandBtn) {
+    quickWandBtn.disabled = wandButton.disabled;
+    quickWandBtn.title = wandButton.title;
+  }
 }
 
 function syncStreamTabUI(): void {
@@ -1551,9 +1575,6 @@ function syncInteractCollapseUI(): void {
   }
   if (tileModePianoEl) {
     tileModePianoEl.classList.toggle('is-drawer-open', !interactCollapsed.piano);
-  }
-  if (tileModeCompanionEl) {
-    tileModeCompanionEl.classList.toggle('is-drawer-open', !interactCollapsed.companionMode);
   }
   syncStreamTabUI();
 }
@@ -2171,12 +2192,11 @@ async function bootstrap(): Promise<void> {
         }
         const nextCollapsed = !interactCollapsed[section];
         interactCollapsed[section] = nextCollapsed;
-        // Keep the 4 top Hero inline drawers mutually exclusive so Interact tab stays ultra clean
-        if (!nextCollapsed && (section === 'fishing' || section === 'treat' || section === 'piano' || section === 'companionMode')) {
+        // Only one game settings drawer can be open at a time.
+        if (!nextCollapsed && (section === 'fishing' || section === 'treat' || section === 'piano')) {
           if (section !== 'fishing') interactCollapsed.fishing = true;
           if (section !== 'treat') interactCollapsed.treat = true;
           if (section !== 'piano') interactCollapsed.piano = true;
-          if (section !== 'companionMode') interactCollapsed.companionMode = true;
         }
         // Keep the 5 System Tab accordion sections mutually exclusive so System tab never balloons
         const isSysAcc = (SYSTEM_ACCORDION_SECTIONS as readonly string[]).includes(section);
@@ -2402,13 +2422,6 @@ async function bootstrap(): Promise<void> {
         case 'toggle-typing-sound':
           void applySettingsPatch({ typingSoundEnabled: !settings.typingSoundEnabled });
           break;
-        case 'toggle-companion-enabled': {
-          const curEnabled = settings.companionMode !== 'quiet';
-          void applySettingsPatch({
-            companionMode: curEnabled ? 'quiet' : 'clingy',
-          });
-          break;
-        }
         case 'toggle-companion-night-lamp':
           void applySettingsPatch({ companionNightLamp: !(settings.companionNightLamp !== false) });
           break;
@@ -2540,6 +2553,17 @@ async function bootstrap(): Promise<void> {
         case 'open-settings':
           openFullSettings();
           break;
+        case 'open-wand-game': {
+          if (!inTauriMode || wandButton?.disabled) break;
+          wandLaunching = true;
+          wandFailed = false;
+          syncWandTile();
+          void invoke('open_wand_game').catch(() => { wandFailed = true; }).finally(() => {
+            wandLaunching = false;
+            syncWandTile();
+          });
+          break;
+        }
         case 'toggle-fishing': {
           const wasActive = fishingState.active;
           const command = sendFishingCommand({ action: wasActive ? 'stop' : 'start' });
@@ -3527,6 +3551,11 @@ async function bootstrap(): Promise<void> {
   await listen<FishingSnapshot>('kuro-fishing-state', (ev) => {
     applyFishingSnapshot(ev.payload);
     syncFishingUI();
+  });
+
+  await listen('kuro-wand-failed', () => {
+    wandFailed = true;
+    syncWandTile();
   });
 
   await listen<{ enabled?: boolean }>('kuro-aquarium-state', (ev) => {

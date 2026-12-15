@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>当当 · 逗猫棒</title>
+  </head>
+  <body>
+    <main id="wand-playfield" aria-label="逗猫棒">
+      <div id="wand-actor" aria-hidden="true"><canvas id="wand-cat"></canvas></div>
+      <div id="wand-catch" aria-hidden="true" hidden></div>
+    </main>
+    <div class="wand-controls">
+      <div class="wand-help">
+        <strong data-i18n="wand.title">逗猫棒</strong>
+        <span data-i18n="wand.hint">移动逗猫棒，让当当追过来</span>
+      </div>
+      <output id="wand-score" aria-live="polite" hidden></output>
+      <button id="wand-exit" type="button">
+        <span data-i18n="wand.exit">退出</span><kbd>Esc</kbd>
+      </button>
+    </div>
+    <script type="module" src="/src/wandGameMain.ts"></script>
+  </body>
+</html>

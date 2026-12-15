@@ -4,6 +4,16 @@
     "name": "Deutsch",
     "code": "de-DE"
   },
+  "wand": {
+    "title": "Katzenangel",
+    "hint": "Bewege die Angel, damit Dangdang hinterherjagt",
+    "exit": "Beenden",
+    "caught": "Gefangen: {count}",
+    "mode": "3D-Jagd auf dem Desktop",
+    "needs_3d": "Zum Spielen auf 3D wechseln",
+    "busy": "Beende zuerst das aktuelle Spiel",
+    "error": "Start fehlgeschlagen. Klicke zum Wiederholen."
+  },
   "menu": {
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Menü schließen (Esc)",

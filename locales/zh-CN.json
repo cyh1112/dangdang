@@ -4,6 +4,16 @@
     "name": "简体中文",
     "code": "zh-CN"
   },
+  "wand": {
+    "title": "逗猫棒",
+    "hint": "移动逗猫棒，让当当追过来",
+    "exit": "退出",
+    "caught": "抓到 {count} 次",
+    "mode": "3D 桌面追逐",
+    "needs_3d": "切换到 3D 后可玩",
+    "busy": "请先退出当前游戏",
+    "error": "暂时无法启动，点此重试"
+  },
   "menu": {
     "header": "🐈‍⬛ KuroCat 小黑猫",
     "close_title": "关闭菜单 (Esc)",

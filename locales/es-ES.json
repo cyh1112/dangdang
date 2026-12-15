@@ -4,6 +4,16 @@
     "name": "Español",
     "code": "es-ES"
   },
+  "wand": {
+    "title": "Varita para gatos",
+    "hint": "Mueve la varita para que Dangdang la persiga",
+    "exit": "Salir",
+    "caught": "Capturas: {count}",
+    "mode": "Persecución de escritorio 3D",
+    "needs_3d": "Cambia a 3D para jugar",
+    "busy": "Sal primero del juego actual",
+    "error": "No se pudo iniciar. Pulsa para reintentar."
+  },
   "menu": {
     "header": "🐈‍⬛ KuroCat",
     "close_title": "Cerrar menú (Esc)",

@@ -550,6 +550,7 @@ export class CatNameTag3D {
     bendX: number;
     bendZ: number;
     squash: number;
+    torsoOffset?: number;
     bellySwell: number;
     sleepAmt: number;
     scruffAmt: number;
@@ -581,7 +582,7 @@ export class CatNameTag3D {
 
     this.collarTagRoot.position.set(
       params.bendX * params.spineWeight,
-      params.collarY * (1 - params.squash * params.sinkWeight),
+      params.collarY * (1 - params.squash * params.sinkWeight) + (params.torsoOffset ?? 0),
       params.bendZ * params.spineWeight,
     );
     const tx = clamp(Math.atan(params.bendZ * params.spineSlope) * 0.45, -0.18, 0.18);
